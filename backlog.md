@@ -7,9 +7,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **A3** `feat` Triage from the item modal
-  Allow triage from the item modal.
-
 ## Needs input
 
 - [ ] **A1** `feat` Sort the projects sidebar
@@ -19,6 +16,9 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
   A new inbox item opens the modal.
   It should not open inline in the column.
   - Question: The agent could not finish: Bash approval was denied, so I couldn't run `npm test && npm run build && cargo test`. The code is edited (Board.tsx and CardDialog.tsx): the Inbox + button now opens a "new" modal with Title, Body, Add and Cancel, and the inline textarea is removed. Please run the verify command, or allow the commands and I'll rerun.
+- [ ] **A3** `feat` Triage from the item modal
+  Allow triage from the item modal.
+  - Question: The shell denied `npm test && npm run build && cargo test`, so nothing is verified. Can you run it (or allow it) and re-run this item? The Triage button is disabled while the modal has unsaved edits. Options: Run the verify command yourself and mark done if it passes / Allow npm and cargo commands and re-run this item.
 
 ## Parked
 - Replace `map.html`: ideas, research and develop in one app. After usage and several projects work.
