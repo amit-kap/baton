@@ -419,7 +419,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
             icon: Gauge,
             choices: EFFORTS.map((e) => ({ label: e, current: now.effort === e, onSelect: () => save(stored?.model ?? null, e) })),
           },
-          ...(now.explicit ? [{ label: "Use default", icon: RotateCcw, onSelect: () => save(null, null) } satisfies MenuEntry] : []),
+          ...(now.explicit ? [{ label: "Use project default", icon: RotateCcw, onSelect: () => save(null, null) } satisfies MenuEntry] : []),
         ]
       : [];
     return [

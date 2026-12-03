@@ -258,6 +258,8 @@ pub const MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
 pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 pub const DEFAULT_MODEL: &str = "sonnet";
 pub const DEFAULT_EFFORT: &str = "medium";
+/// The key under which a project's own default is stored, beside the item IDs.
+pub const PROJECT_KEY: &str = "*";
 
 /// One card's setting; a missing field means the default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -331,11 +333,15 @@ impl Manager {
         &self.home
     }
 
-    /// The model and effort stored for an item, else the defaults.
+    /// The model and effort stored for an item, else the project default, else Baton's defaults.
     fn model_for(&self, project: &str, id: &str) -> (String, String) {
         let all = self.card_models(project);
         let found = all.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| v.clone()).unwrap_or_default();
-        (found.model.unwrap_or_else(|| DEFAULT_MODEL.into()), found.effort.unwrap_or_else(|| DEFAULT_EFFORT.into()))
+        let base = all.get(PROJECT_KEY).cloned().unwrap_or_default();
+        (
+            found.model.or(base.model).unwrap_or_else(|| DEFAULT_MODEL.into()),
+            found.effort.or(base.effort).unwrap_or_else(|| DEFAULT_EFFORT.into()),
+        )
     }
 
     /// Every stored card setting of a project, by item ID.
@@ -993,6 +999,12 @@ mod tests {
         m.set_card_model(&p, "A1", Some("opus".into()), Some("high".into())).unwrap();
         assert!(m.settings_for(&p, "A1").agent_cmd.contains("--model opus --effort high"));
         assert!(m.settings_for(&p, "A2").agent_cmd.contains("--model sonnet --effort medium"));
+        // The project default fills what an item does not set itself.
+        m.set_card_model(&p, PROJECT_KEY, Some("haiku".into()), Some("low".into())).unwrap();
+        assert!(m.settings_for(&p, "A2").agent_cmd.contains("--model haiku --effort low"));
+        assert!(m.settings_for(&p, "A1").agent_cmd.contains("--model opus --effort high"));
+        m.set_card_model(&p, "A3", Some("opus".into()), None).unwrap();
+        assert!(m.settings_for(&p, "A3").agent_cmd.contains("--model opus --effort low"));
         // A stand-in agent runs as written, with nothing appended.
         m.set_config(Config { agent_cmd: "true".into(), ..Config::default() });
         assert_eq!(m.settings_for(&p, "A1").agent_cmd, "true");

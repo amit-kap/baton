@@ -16,6 +16,7 @@ import {
   repairSetting,
   saveCard,
   setType,
+  projectSetting,
   settingFor,
   settingLabel,
   suggestPrompt,
@@ -340,6 +341,11 @@ describe("model and effort", () => {
     expect(settingFor({ U22: { model: "opus", effort: "high" } }, "u22")).toEqual({ model: "opus", effort: "high", explicit: true });
     expect(settingFor({ U22: { model: "haiku" } }, "U22")).toEqual({ model: "haiku", effort: "medium", explicit: true });
     expect(settingFor({}, "U22")).toEqual({ model: "sonnet", effort: "medium", explicit: false });
+    const withDefault = { "*": { model: "haiku", effort: "low" }, U22: { model: "opus" } } as const;
+    expect(settingFor(withDefault, "U23")).toEqual({ model: "haiku", effort: "low", explicit: false });
+    expect(settingFor(withDefault, "U22")).toEqual({ model: "opus", effort: "low", explicit: true });
+    expect(projectSetting(withDefault)).toEqual({ model: "haiku", effort: "low" });
+    expect(projectSetting({})).toEqual({ model: "sonnet", effort: "medium" });
     expect(settingLabel("sonnet", "medium")).toBe("Sonnet \u00b7 medium");
   });
 

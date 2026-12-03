@@ -8,7 +8,10 @@ import { Board } from "./components/Board";
 import { ProjectList } from "./components/ProjectList";
 import { RunControls } from "./components/RunControls";
 import { UsagePanel } from "./components/UsagePanel";
-import { listProjects, onBoardChanged, projectsRoot, runnerAnswer, runnerStop, type Project, type ProjectState } from "./lib/api";
+import { ModelSelects } from "./components/ModelSelects";
+import { listProjects, onBoardChanged, projectsRoot, runnerAnswer, runnerStop, setCardModel, type Project, type ProjectState } from "./lib/api";
+import { PROJECT_KEY, projectSetting, type Effort, type Model } from "./lib/backlog";
+import { useCardModels } from "./lib/useCardModels";
 import { useRunner } from "./lib/useRunner";
 import { useBoard } from "./lib/useBoard";
 import { errorToast } from "./lib/notify";
@@ -66,6 +69,10 @@ export default function App() {
   const { snap } = useRunner((projects ?? []).map((p) => p.path));
   const states: Record<string, ProjectState> = Object.fromEntries((snap?.projects ?? []).map((s) => [s.path, s]));
   const runState = dir ? states[dir] : undefined;
+  // The project's default model and effort; items without their own setting use it.
+  const projectModel = projectSetting(useCardModels(dir));
+  const saveProjectModel = (model: Model, effort: Effort) =>
+    dir && setCardModel(dir, PROJECT_KEY, model, effort).catch((e) => errorToast("Could not save the project model", e));
   const answer = async (id: string, text: string) => {
     if (!dir) return;
     try {
@@ -103,6 +110,15 @@ export default function App() {
           <main className="flex h-full min-w-0 flex-col">
             <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-4 px-4">
               {current && <h1 className="pointer-events-none shrink-0 text-sm font-medium">{current.name}</h1>}
+              {dir && (
+                <ModelSelects
+                  className="shrink-0"
+                  model={projectModel.model}
+                  effort={projectModel.effort}
+                  onModel={(m) => saveProjectModel(m, projectModel.effort)}
+                  onEffort={(e) => saveProjectModel(projectModel.model, e)}
+                />
+              )}
               {board.branch && board.branch !== "main" && (
                 <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
                   <GitBranch size={12} aria-hidden className="shrink-0" />

@@ -460,7 +460,10 @@ export type Effort = (typeof EFFORTS)[number];
 export const DEFAULT_MODEL: Model = "sonnet";
 export const DEFAULT_EFFORT: Effort = "medium";
 
-/** What is stored for one card; a missing field means the default. */
+/** The key under which a project's own default is stored, beside the card IDs. */
+export const PROJECT_KEY = "*";
+
+/** What is stored for one card; a missing field means the project default. */
 export interface CardSetting {
   model?: Model;
   effort?: Effort;
@@ -480,11 +483,19 @@ export function repairSetting(model: unknown, effort: unknown): { model: Model; 
   return { model: asModel(model) ?? DEFAULT_MODEL, effort: asEffort(effort) ?? DEFAULT_EFFORT };
 }
 
-/** The setting for an ID, matched without regard to case; `explicit` is false when nothing is stored. */
+/** The project's default model and effort: its stored default, else Baton's. */
+export function projectSetting(settings: CardSettings): { model: Model; effort: Effort } {
+  const p = settings[PROJECT_KEY];
+  return { model: asModel(p?.model) ?? DEFAULT_MODEL, effort: asEffort(p?.effort) ?? DEFAULT_EFFORT };
+}
+
+/** The setting for an ID, matched without regard to case; a missing field falls back to the project default.
+ * `explicit` is false when nothing is stored for the card itself. */
 export function settingFor(settings: CardSettings, id: string | null): { model: Model; effort: Effort; explicit: boolean } {
-  const key = id ? Object.keys(settings).find((k) => k.toLowerCase() === id.toLowerCase()) : undefined;
+  const key = id && id !== PROJECT_KEY ? Object.keys(settings).find((k) => k.toLowerCase() === id.toLowerCase()) : undefined;
   const found = key ? settings[key] : undefined;
-  return { model: asModel(found?.model) ?? DEFAULT_MODEL, effort: asEffort(found?.effort) ?? DEFAULT_EFFORT, explicit: !!(found?.model || found?.effort) };
+  const base = projectSetting(settings);
+  return { model: asModel(found?.model) ?? base.model, effort: asEffort(found?.effort) ?? base.effort, explicit: !!(found?.model || found?.effort) };
 }
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
