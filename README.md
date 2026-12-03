@@ -6,7 +6,7 @@ Vision (Amit, 2026-12-03): a simple UI to automate and speed up the development 
 
 ## Status
 
-A tool in the Projects develop flow (`~/Personal/Projects/_process/develop.md`, section 9). Work is in `backlog.md`; the design of the agent runner is in `docs/runner-design.md`. All v0.1–v0.3 items are done. Next: add a `Verify:` line to a project and press Start.
+A tool in the Projects develop flow (`~/Personal/Projects/_process/develop.md`, section 9). Work is in `backlog.md`; the design of the agent runner is in `docs/runner-design.md`. All three steps (board, runner, usage and several projects) are done. Next: add a `Verify:` line to a project and press Start.
 
 ## Stack
 
