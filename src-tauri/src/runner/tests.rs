@@ -219,3 +219,22 @@ fn reads_the_verify_line() {
     let f = fixture(Some("pnpm verify"), "true".into());
     assert_eq!(verify_command(&f.project).as_deref(), Some("pnpm verify"));
 }
+
+/// One card with the real Claude Code (uses plan usage). Run by hand:
+/// `cargo test real_agent -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_agent_lands_a_card() {
+    let claude = format!("{}/.local/bin/claude", std::env::var("HOME").unwrap());
+    let mut f = fixture(Some("test \"$(cat hello.txt)\" = hi"), claude_cmd(&claude));
+    f.settings.path_env = login_path();
+    f.settings.stall_timeout = Duration::from_secs(300);
+    f.settings.agent_timeout = Duration::from_secs(600);
+    fs::write(f.project.join("backlog.md"), BACKLOG.replace("Write hello.txt.", "Create hello.txt containing exactly the word hi and a newline.")).unwrap();
+    sh(&f.project, "git commit -qam task && git push -q origin main");
+    let out = run(&f, "D1").unwrap();
+    eprintln!("{out:?}");
+    eprintln!("{}", main_file(&f, "changelog.md"));
+    assert!(matches!(out, Outcome::Done { pushed: true, .. }), "{out:?}");
+    assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap().trim(), "hi");
+}

@@ -231,6 +231,7 @@ pub fn run() {
             let paths: Vec<String> =
                 find_projects(Path::new(&root)).unwrap_or_default().into_iter().map(|p| p.path).collect();
             m.recover(&paths);
+            m.start_usage_poller();
             app.manage(m);
             Ok(())
         })

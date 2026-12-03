@@ -309,3 +309,15 @@ Not stored: card text, order, questions, answers, done history (they live in `ba
 7. Usage: stream parsing, global hold/resume policy, the two bars with "as of"; then the optional status line tap.
 8. Run log view on the card; auto-push after each merge, with a "Push failed" state that pauses the project.
 9. Second project in parallel; max-parallel setting.
+
+## 9. Spike results (R1, 2026-12-03, CLI 2.1.318, Pro login)
+Checked with real `claude -p` runs on throwaway repos. These replace the UNVERIFIED marks above.
+
+1. **Verdict:** `--json-schema` works with `stream-json`. The `result` event carries `structured_output`; `subtype: success`, `terminal_reason: completed`.
+2. **Guard rails:** a compound Bash command containing `git commit` and `git push` was denied as a whole and listed in `permission_denials`; the run went on and ended normally.
+3. **Usage events:** two `rate_limit_event`s per run. `rate_limit_info.unifiedWindows` holds both windows: `five_hour` and `seven_day`, each `{utilization 0–1, resetsAt, status}`. The top-level `status` is `allowed_warning` from 75% of the week (`surpassedThreshold: 0.75`).
+4. **Policy change from section 4:** `allowed_warning` alone no longer holds (it would stop all work for days at 75% of the week). Baton holds at its own thresholds (85% / 90%) or on `rejected`.
+5. **`/usage` in `-p`:** works and makes no model call. `result` text has `Current session: N% used` and `Current week (all models): N% used`, with reset times as local text. Baton polls it every 10 minutes for the bars; the status line tap is optional.
+6. **Hooks and CLAUDE.md** load without `--bare` (`hook_started` in the stream). The default model is used (`system/init` shows it).
+7. **End to end:** one card through Baton's runner with the real agent: done, verified, merged, pushed, in 11 s (`runner::tests::real_agent_lands_a_card`, run by hand with `--ignored`).
+

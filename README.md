@@ -6,7 +6,7 @@ Vision (Amit, 2026-12-03): a simple UI to automate and speed up the development 
 
 ## Status
 
-A tool in the Projects develop flow (`~/Personal/Projects/_process/develop.md`, section 9). Work is in `backlog.md`; the design of the agent runner is in `docs/runner-design.md`. Next: **R1**, the first run with the real agent (waits on `claude auth login`).
+A tool in the Projects develop flow (`~/Personal/Projects/_process/develop.md`, section 9). Work is in `backlog.md`; the design of the agent runner is in `docs/runner-design.md`. All v0.1–v0.3 items are done. Next: add a `Verify:` line to a project and press Start.
 
 ## Stack
 
@@ -48,7 +48,7 @@ Start in the board's header makes Baton work through the project's Open cards, t
 3. **Needs input:** a question, a red Verify, a change to the checks themselves (tests, lint, TS config, `package.json` scripts, `AGENTS.md`), or two failed runs. The card moves to Needs input with the question; type the answer on the card and it goes back to the top of Open with it.
 4. **Pause** finishes the current card. **Stop now** (the square) interrupts it; its work stays on the branch. After a crash or quit, projects come back paused with Resume.
 5. **While Running, Baton owns `backlog.md`:** board edits become commits on `main`. Add work through the board's Inbox, not by editing the file.
-6. **Usage:** the sidebar shows the 5-hour and weekly bars from what runs report, with "as of"; unknown is shown as unknown. Near the limit (85% / 90%, or a warning) nothing new starts until the reset. "At once" caps how many projects run together.
+6. **Usage:** the sidebar shows the 5-hour and weekly bars from `claude -p /usage` (every 10 minutes, no model call) and from each run's events, with "as of"; unknown is shown as unknown. Near the limit (85% / 90%, or a warning) nothing new starts until the reset. "At once" caps how many projects run together.
 
 **Real percentages from your sessions (optional).** Baton reads `~/Library/Application Support/Baton/usage-statusline.json`. A status line script can write it, for example in `~/.claude/settings.json`:
 

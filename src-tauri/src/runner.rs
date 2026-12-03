@@ -489,7 +489,7 @@ fn prompt_for(item: &bookkeeping::Item, verify: &str, attempt: u32, previous: &s
          3. Do not edit backlog.md, changelog.md or the concept.md header; Baton does that.\n\
          4. Do not weaken checks: no edits to test, lint or type config, package.json scripts or AGENTS.md, and no deleting tests.\n\
          5. When done, make sure `{verify}` passes.\n\
-         6. End with the verdict: status done (with a one-sentence summary for the changelog), \
+         6. End with the verdict: status done (summary: one short sentence for the changelog, what changed for the user, under 20 words), \
          needs_input (with one clear question for Amit, and options if useful), or failed (say why in question).\n"
     ));
     if attempt > 1 && !previous.is_empty() {

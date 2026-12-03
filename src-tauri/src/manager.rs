@@ -55,34 +55,65 @@ pub struct Usage {
     pub warning_until: Option<i64>,
 }
 
-/// Fold one `rate_limit_event` into the usage picture.
-/// Field names vary between versions; read what is there, guess nothing.
+/// Fold one `rate_limit_event` into the usage picture. Checked on CLI
+/// 2.1.318: `rate_limit_info.unifiedWindows` holds both windows, each with
+/// `utilization` (0–1), `resetsAt` (Unix seconds) and `status`.
 pub fn apply_rate_event(u: &mut Usage, v: &serde_json::Value, at: i64) {
     let info = if v["rate_limit_info"].is_object() { &v["rate_limit_info"] } else { v };
-    let kind = info["rateLimitType"].as_str().or(info["rate_limit_type"].as_str()).unwrap_or("");
-    let resets = info["resetsAt"].as_i64().or(info["resets_at"].as_i64());
-    let pct = info["utilization"].as_f64().map(|x| if x <= 1.0 { x * 100.0 } else { x });
-    let window = if kind.contains("seven") || kind.contains("week") {
-        Some(&mut u.seven_day)
-    } else if kind.contains("five") || kind.contains("session") {
-        Some(&mut u.five_hour)
-    } else {
-        None
+    let pct = |w: &serde_json::Value| w["utilization"].as_f64().map(|x| ((if x <= 1.0 { x * 100.0 } else { x }) * 10.0).round() / 10.0);
+    let fold = |w: &mut Window, src: &serde_json::Value| {
+        if let Some(p) = pct(src) {
+            w.pct = Some(p);
+        }
+        if let Some(r) = src["resetsAt"].as_i64() {
+            w.resets_at = Some(r);
+        }
     };
-    if let Some(w) = window {
-        if pct.is_some() {
-            w.pct = pct;
+    let unified = &info["unifiedWindows"];
+    let mut seen = false;
+    if unified.is_object() {
+        for (key, w) in [("five_hour", &mut u.five_hour), ("seven_day", &mut u.seven_day)] {
+            if unified[key].is_object() {
+                fold(w, &unified[key]);
+                seen = true;
+            }
         }
-        if resets.is_some() {
-            w.resets_at = resets;
+    } else {
+        let kind = info["rateLimitType"].as_str().unwrap_or("");
+        let w = if kind.contains("seven") || kind.contains("week") {
+            Some(&mut u.seven_day)
+        } else if kind.contains("five") || kind.contains("session") {
+            Some(&mut u.five_hour)
+        } else {
+            None
+        };
+        if let Some(w) = w {
+            fold(w, info);
+            seen = true;
         }
+    }
+    if seen {
         u.as_of = Some(at);
         u.source = Some("Baton run".into());
     }
-    match info["status"].as_str() {
-        Some("allowed_warning") | Some("rejected") => u.warning_until = Some(resets.unwrap_or(at + 3600)),
-        _ => {}
+    // Only a rejection holds by itself. The plan warns from 75% of the week,
+    // which would stop work for days; the thresholds handle "near".
+    if info["status"].as_str() == Some("rejected") {
+        let resets = info["resetsAt"].as_i64().unwrap_or(at + 3600);
+        u.warning_until = Some(resets);
     }
+}
+
+/// The text `claude -p /usage` prints: "Current session: 30% used · resets …"
+/// and "Current week (all models): 76% used · resets …".
+pub fn parse_usage_text(text: &str) -> (Option<f64>, Option<f64>) {
+    let pct = |prefix: &str| {
+        text.lines().find(|l| l.trim_start().starts_with(prefix)).and_then(|l| {
+            let after = l.split(':').nth(1)?;
+            after.trim().split('%').next()?.trim().parse::<f64>().ok()
+        })
+    };
+    (pct("Current session"), pct("Current week (all models)"))
 }
 
 /// The status line's `rate_limits` object (written by the opt-in tap).
@@ -333,6 +364,56 @@ impl Manager {
                 write_json(&self.home.join("usage.json"), &*u);
             }
         }
+    }
+
+    /// Ask Claude Code for the plan's usage (`/usage` costs no model call).
+    pub fn poll_usage(&self) {
+        if !self.config.lock().unwrap().agent_cmd.is_empty() {
+            return; // a stand-in agent: no Claude Code to ask
+        }
+        let mut cmd = Command::new(self.claude_path());
+        cmd.args(["-p", "/usage", "--output-format", "json", "--strict-mcp-config"])
+            .env("PATH", &self.path_env)
+            .current_dir(&self.home)
+            .stdin(Stdio::null());
+        for (k, _) in std::env::vars() {
+            if k.starts_with("ANTHROPIC_") || k.starts_with("CLAUDE") {
+                cmd.env_remove(k);
+            }
+        }
+        let Ok(out) = cmd.output() else { return };
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        let (five, week) = parse_usage_text(v["result"].as_str().unwrap_or(""));
+        if five.is_none() && week.is_none() {
+            return;
+        }
+        {
+            let mut guard = self.usage.lock().unwrap();
+            let u = &mut *guard;
+            let at = now();
+            for (w, p) in [(&mut u.five_hour, five), (&mut u.seven_day, week)] {
+                if p.is_some() {
+                    w.pct = p;
+                    // Keep a known reset time only while it is still ahead.
+                    if w.resets_at.map(|r| r <= at).unwrap_or(false) {
+                        w.resets_at = None;
+                    }
+                }
+            }
+            u.as_of = Some(at);
+            u.source = Some("/usage".into());
+            write_json(&self.home.join("usage.json"), &*guard);
+        }
+        (self.notify)();
+    }
+
+    /// Poll usage now and every 10 minutes.
+    pub fn start_usage_poller(self: &Arc<Self>) {
+        let me = self.clone();
+        std::thread::spawn(move || loop {
+            me.poll_usage();
+            std::thread::sleep(Duration::from_secs(10 * 60));
+        });
     }
 
     pub fn set_config(&self, c: Config) {
@@ -669,10 +750,28 @@ mod tests {
         assert_eq!(u.five_hour, Window { pct: Some(42.0), resets_at: Some(2000) });
         assert_eq!(u.as_of, Some(1000));
         assert_eq!(u.warning_until, None);
-        let w = serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"seven_day","resetsAt":9000}});
-        apply_rate_event(&mut u, &w, 1100);
-        assert_eq!(u.seven_day.resets_at, Some(9000));
-        assert_eq!(u.warning_until, Some(9000));
+        let r = serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":3000}});
+        apply_rate_event(&mut u, &r, 1100);
+        assert_eq!(u.warning_until, Some(3000));
+    }
+
+    /// A real event from CLI 2.1.318 (the R1 spike, 2026-12-03).
+    #[test]
+    fn real_event_reads_both_windows_and_does_not_hold_on_the_75_percent_warning() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1796522400,"rateLimitType":"seven_day","utilization":0.76,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"surpassedThreshold":0.75,"unifiedWindows":{"five_hour":{"utilization":0.29,"resetsAt":1796314200,"status":"allowed"},"seven_day":{"utilization":0.76,"resetsAt":1796522400,"status":"allowed_warning","surpassedThreshold":0.75}},"overageEnabled":false}}"#;
+        let mut u = Usage::default();
+        apply_rate_event(&mut u, &serde_json::from_str(line).unwrap(), 1796300000);
+        assert_eq!(u.five_hour, Window { pct: Some(29.0), resets_at: Some(1796314200) });
+        assert_eq!(u.seven_day, Window { pct: Some(76.0), resets_at: Some(1796522400) });
+        assert_eq!(u.warning_until, None);
+        assert!(hold_reason(&u, &Config::default(), 1796300000).is_none());
+    }
+
+    #[test]
+    fn parses_the_usage_command() {
+        let text = "You are currently using your subscription\n\nCurrent session: 30% used · resets Dec 3 at 6:10pm (Asia/Jerusalem)\nCurrent week (all models): 76% used · resets Dec 6 at 4am\nCurrent week (Fable): 70% used · resets Dec 6\n";
+        assert_eq!(parse_usage_text(text), (Some(30.0), Some(76.0)));
+        assert_eq!(parse_usage_text("nothing"), (None, None));
     }
 
     #[test]
