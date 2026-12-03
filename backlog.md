@@ -7,10 +7,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **A4** `ux` Always show + button in inbox column
-  Show the '+' button in the inbox column at all times.
-  Do not hide it in any state.
-
 ## Needs input
 
 ## Parked
