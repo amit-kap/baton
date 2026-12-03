@@ -11,8 +11,15 @@ import {
   nextId,
   parseBacklog,
   parseChangelog,
+  parseSuggestions,
   parseTriage,
+  repairSetting,
+  saveCard,
   setType,
+  settingFor,
+  settingLabel,
+  suggestPrompt,
+  unsetCards,
   triageCard,
   triagePrompt,
   type ColumnId,
@@ -301,9 +308,9 @@ describe("triage prompt", () => {
 
   it("reads and repairs the answer", () => {
     const ok = parseTriage('{"type":"ux","group":"Canvas","text":" a\\nb ","letter":"C","duplicateOf":"C25"}', ["Canvas", "Text"]);
-    expect(ok).toEqual({ type: "ux", group: "Canvas", text: "a b", body: "", letter: "C", duplicateOf: "C25" });
+    expect(ok).toEqual({ type: "ux", group: "Canvas", model: "sonnet", effort: "medium", text: "a b", body: "", letter: "C", duplicateOf: "C25" });
     const bad = parseTriage('{"type":"nope","group":"Elsewhere","text":"t","letter":"cc","duplicateOf":"hello"}', ["Canvas"]);
-    expect(bad).toEqual({ type: "feat", group: "Canvas", text: "t", body: "", letter: "X", duplicateOf: null });
+    expect(bad).toEqual({ type: "feat", group: "Canvas", model: "sonnet", effort: "medium", text: "t", body: "", letter: "X", duplicateOf: null });
     const titled = parseTriage('{"type":"ux","group":null,"title":" Short\\ntitle ","body":"  one\\n\\n two ","letter":"C","duplicateOf":null}', []);
     expect(titled).toMatchObject({ text: "Short title", body: "one\ntwo" });
     expect(parseTriage('{"type":"bug","group":"Canvas","text":"t","letter":"B","duplicateOf":null}', []).group).toBeNull();
@@ -317,5 +324,67 @@ describe("triage prompt", () => {
     expect(after.cards.map((c) => c.id)).toEqual(["A1", "A2"]);
     expect(out).toContain("  \\```ts\n");
     expect(out).toContain("  \\~~~\n");
+  });
+});
+
+describe("model and effort", () => {
+  it("reads the model and effort from triage and repairs them", () => {
+    const ok = parseTriage('{"type":"bug","group":null,"title":"t","letter":"B","duplicateOf":null,"model":"opus","effort":"high"}', []);
+    expect(ok).toMatchObject({ model: "opus", effort: "high" });
+    expect(parseTriage('{"type":"bug","title":"t","model":"gpt","effort":"max"}', [])).toMatchObject({ model: "sonnet", effort: "medium" });
+    expect(repairSetting("haiku", undefined)).toEqual({ model: "haiku", effort: "medium" });
+    expect(triagePrompt(parseBacklog(duet), duetLog, "x")).toContain("haiku with low effort");
+  });
+
+  it("finds a stored setting without regard to case and labels it", () => {
+    expect(settingFor({ U22: { model: "opus", effort: "high" } }, "u22")).toEqual({ model: "opus", effort: "high", explicit: true });
+    expect(settingFor({ U22: { model: "haiku" } }, "U22")).toEqual({ model: "haiku", effort: "medium", explicit: true });
+    expect(settingFor({}, "U22")).toEqual({ model: "sonnet", effort: "medium", explicit: false });
+    expect(settingLabel("sonnet", "medium")).toBe("Sonnet \u00b7 medium");
+  });
+
+  it("asks only about Open cards that have an ID and no setting", () => {
+    const b = parseBacklog(duet);
+    const all = unsetCards(b, {});
+    expect(all.map((c) => c.id)).toEqual(cards(duet, "open").filter((c) => c.id).map((c) => c.id));
+    expect(unsetCards(b, { U22: { model: "opus" } }).map((c) => c.id)).not.toContain("U22");
+    expect(unsetCards(b, {}, (c) => c.id === "U23").map((c) => c.id)).not.toContain("U23");
+    const p = suggestPrompt(all.slice(0, 2));
+    expect(p).toContain("- U22:");
+    expect(p).toContain("opus with high effort");
+  });
+
+  it("keeps only the IDs asked about and repairs each answer", () => {
+    const json = '{"items":[{"id":"u22","model":"haiku","effort":"low"},{"id":"ZZ9","model":"opus","effort":"high"},{"id":"U23","model":"x","effort":"high"}]}';
+    expect(parseSuggestions(json, ["U22", "U23"])).toEqual({
+      U22: { model: "haiku", effort: "low" },
+      U23: { model: "sonnet", effort: "high" },
+    });
+    expect(parseSuggestions("{}", ["U22"])).toEqual({});
+  });
+});
+
+describe("saveCard", () => {
+  const src = "## Open items\n\n### Canvas\n\n- [ ] **C1** `feat` One\n  body one\n- [ ] **C2** `bug` Two\n\n### Text\n\n- [ ] **T1** `ux` Three\n";
+
+  it("applies title, body, type and group in one pass", () => {
+    const c = byId(src, "C1");
+    const out = saveCard(src, c, { title: "Uno", body: "line a\nline b", type: "ux", group: "Text" });
+    const after = cards(out);
+    expect(after.map((x) => x.id)).toEqual(["C2", "T1", "C1"]);
+    const moved = byId(out, "C1");
+    expect(moved).toMatchObject({ text: "Uno", type: "ux", group: "Text", body: "line a\nline b" });
+    expect(parseBacklog(out).cards.length).toBe(3);
+  });
+
+  it("changes nothing when nothing changed", () => {
+    const c = byId(src, "C2");
+    expect(saveCard(src, c, { title: c.text, body: c.body, type: c.type!, group: c.group })).toBe(src);
+  });
+
+  it("leaves the body alone when asked and refuses a stale card", () => {
+    const c = byId(src, "C1");
+    expect(byId(saveCard(src, c, { title: "Uno", body: "ignored" }, false), "C1").body).toBe("body one");
+    expect(() => saveCard(src.replace("One", "Won"), c, { title: "x", body: "" })).toThrow("stale card");
   });
 });

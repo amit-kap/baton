@@ -39,7 +39,8 @@ pub struct Settings {
 pub const VERDICT_SCHEMA: &str = r#"{"type":"object","properties":{"status":{"type":"string","enum":["done","needs_input","failed"]},"summary":{"type":"string"},"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}},"decisions":{"type":"integer"}},"required":["status","summary","question"]}"#;
 
 /// The real agent: Claude Code headless (docs/runner-design.md, section 1).
-pub fn claude_cmd(claude: &str) -> String {
+/// `model` and `effort` are the item's own setting (defaults when none is stored).
+pub fn claude_cmd(claude: &str, model: &str, effort: &str) -> String {
     let args = [
         claude,
         "-p",
@@ -68,6 +69,10 @@ pub fn claude_cmd(claude: &str) -> String {
         "--strict-mcp-config",
         "--max-turns",
         "150",
+        "--model",
+        model,
+        "--effort",
+        effort,
     ];
     args.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ")
 }

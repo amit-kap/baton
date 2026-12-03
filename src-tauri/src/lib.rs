@@ -203,6 +203,28 @@ async fn triage(m: State<'_, Arc<Manager>>, dir: String, prompt: String) -> Resu
     tauri::async_runtime::spawn_blocking(move || m.triage(&dir, &prompt)).await.map_err(|e| e.to_string())?
 }
 
+/// Propose a model and effort per card with one tool-less model call; off the main thread.
+#[tauri::command]
+async fn suggest_models(m: State<'_, Arc<Manager>>, dir: String, prompt: String) -> Result<String, String> {
+    let m = m.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || m.suggest_models(&dir, &prompt)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn card_models(m: State<Arc<Manager>>, dir: String) -> manager::CardModels {
+    m.card_models(&dir)
+}
+
+#[tauri::command]
+fn set_card_model(m: State<Arc<Manager>>, dir: String, id: String, model: Option<String>, effort: Option<String>) -> Result<(), String> {
+    m.set_card_model(&dir, &id, model, effort)
+}
+
+#[tauri::command]
+fn set_card_models(m: State<Arc<Manager>>, dir: String, changes: Vec<manager::ModelChange>) -> Result<(), String> {
+    m.set_card_models(&dir, &changes)
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     std::process::Command::new("open").arg(path).status().map(|_| ()).map_err(|e| e.to_string())
@@ -263,6 +285,10 @@ pub fn run() {
             runner_set_config,
             runner_refresh_usage,
             triage,
+            suggest_models,
+            card_models,
+            set_card_model,
+            set_card_models,
             open_path
         ])
         .run(tauri::generate_context!())

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { CardSettings } from "./backlog";
 
 export interface Project {
   name: string;
@@ -88,3 +89,19 @@ export const onRunnerChanged = (fn: () => void): Promise<UnlistenFn> => listen("
 
 /** One tool-less model call: the answer as a JSON string. */
 export const triage = (dir: string, prompt: string) => invoke<string>("triage", { dir, prompt });
+
+/** One tool-less model call proposing a model and effort per card: the answer as a JSON string. */
+export const suggestModels = (dir: string, prompt: string) => invoke<string>("suggest_models", { dir, prompt });
+
+export interface ModelChange {
+  id: string;
+  /** Both null removes the card's setting. */
+  model: string | null;
+  effort: string | null;
+}
+
+/** Stored model and effort by card ID, from Baton's own data. */
+export const cardModels = (dir: string) => invoke<CardSettings>("card_models", { dir });
+export const setCardModel = (dir: string, id: string, model: string | null, effort: string | null) =>
+  invoke<void>("set_card_model", { dir, id, model, effort });
+export const setCardModels = (dir: string, changes: ModelChange[]) => invoke<void>("set_card_models", { dir, changes });

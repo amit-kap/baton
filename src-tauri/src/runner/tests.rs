@@ -229,7 +229,7 @@ fn reads_the_verify_line() {
 #[ignore]
 fn real_agent_lands_a_card() {
     let claude = format!("{}/.local/bin/claude", std::env::var("HOME").unwrap());
-    let mut f = fixture(Some("test \"$(cat hello.txt)\" = hi"), claude_cmd(&claude));
+    let mut f = fixture(Some("test \"$(cat hello.txt)\" = hi"), claude_cmd(&claude, "sonnet", "medium"));
     f.settings.path_env = login_path();
     f.settings.stall_timeout = Duration::from_secs(300);
     f.settings.agent_timeout = Duration::from_secs(600);
@@ -256,4 +256,11 @@ fn main_moving_during_verify_redoes_bookkeeping_once() {
     assert_eq!(log.matches("**D1**").count(), 1, "{log}");
     assert!(log.contains(&format!("- **D1** `feat` Write hello.txt. {work}\n")), "{log}");
     assert!(!main_file(&f, "backlog.md").contains("**D1**"));
+}
+
+#[test]
+fn claude_cmd_carries_the_items_model_and_effort() {
+    let cmd = claude_cmd("claude", "opus", "high");
+    assert!(cmd.contains(" --model opus --effort high"), "{cmd}");
+    assert!(claude_cmd("claude", "sonnet", "medium").contains(" --model sonnet --effort medium"));
 }

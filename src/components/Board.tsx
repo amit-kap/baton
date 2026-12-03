@@ -7,15 +7,17 @@ import {
   CircleCheck,
   CircleDashed,
   CircleDot,
+  Cpu,
   FolderInput,
   FolderOpen,
+  Gauge,
   Inbox,
   MessageSquareReply,
   OctagonX,
   Pause,
   Pencil,
   Plus,
-  Send,
+  RotateCcw,
   Sparkles,
   Tag,
   Trash2,
@@ -29,26 +31,37 @@ import { toast } from "@amit-kap/glaze/components/toast";
 import { cn } from "@amit-kap/glaze/lib/utils";
 import {
   COLUMNS,
+  EFFORTS,
+  MODELS,
   TYPES,
   addToInbox,
   deleteCard,
-  editCard,
   moveCard,
   parseBacklog,
   parseChangelog,
+  parseSuggestions,
   parseTriage,
+  saveCard,
   setType,
+  settingFor,
+  settingLabel,
+  suggestPrompt,
   triageCard,
   triagePrompt,
+  unsetCards,
   type Card,
+  type CardEdit,
   type ColumnId,
+  type DoneEntry,
   type Triaged,
   type TriageResult,
 } from "../lib/backlog";
-import { openPath, triage } from "../lib/api";
+import { openPath, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
+import { useCardModels } from "../lib/useCardModels";
 import { CardView } from "./CardView";
+import { CardDialog, type DialogTarget, type Setting, type Spot } from "./CardDialog";
+import { SuggestDialog, type Suggestions } from "./SuggestDialog";
 import type { MenuEntry } from "./CardMenu";
-import { TriageProposal } from "./TriageProposal";
 import { errorToast } from "../lib/notify";
 
 interface Props {
@@ -65,56 +78,13 @@ interface Props {
   onAnswer?: (id: string, answer: string) => Promise<void>;
 }
 
-function AnswerBox({ onSend }: { onSend: (answer: string) => Promise<void> }) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const send = async () => {
-    if (!text.trim() || busy) return;
-    setBusy(true);
-    try {
-      await onSend(text.trim());
-      setText("");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="flex flex-col gap-2" onDoubleClick={(e) => e.stopPropagation()}>
-      <Textarea
-        value={text}
-        aria-label="Answer"
-        placeholder="Answer"
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            send();
-          }
-        }}
-        className="min-h-16 text-sm"
-      />
-      <Button size="sm" className="self-end" disabled={!text.trim() || busy} onClick={send}>
-        <Send />
-        Send
-      </Button>
-    </div>
-  );
-}
-
 interface Drop {
   column: ColumnId;
   group: string | null;
   beforeKey: string | null;
 }
 
-/** Where a triaged card lands unless Amit picks another group. */
-interface Spot {
-  group: string | null;
-  beforeRaw: string | null;
-}
-
-type Triage = { status: "loading"; spot: Spot } | { status: "proposal"; spot: Spot; result: TriageResult };
+type Triage = { status: "loading"; spot: Spot } | { status: "proposal"; card: Card; spot: Spot; result: TriageResult };
 
 /** Which drops are allowed: Inbox and Open trade cards, Open and Needs input trade cards, WIP and Done take none. */
 const MOVES: Record<ColumnId, ColumnId[]> = {
@@ -147,7 +117,7 @@ const STATUS: Record<HeaderId, { icon: LucideIcon; tint: string }> = {
 const COLUMN = "flex min-w-44 flex-1 basis-0 flex-col rounded-lg bg-muted/40 transition-colors";
 const LIST = "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2 pt-0 [scrollbar-width:thin]";
 
-function ColumnHeader({ id, title, count, children }: { id: HeaderId; title: string; count: number; children?: React.ReactNode }) {
+function ColumnHeader({ id, title, count, show, children }: { id: HeaderId; title: string; count: number; show?: boolean; children?: React.ReactNode }) {
   const { icon: Icon, tint } = STATUS[id];
   return (
     <div className="group/header flex h-10 shrink-0 items-center gap-2 pl-3 pr-2">
@@ -155,7 +125,7 @@ function ColumnHeader({ id, title, count, children }: { id: HeaderId; title: str
       <h2 className="text-sm font-medium">{title}</h2>
       <span className="text-sm text-muted-foreground tabular-nums">{count}</span>
       {children && (
-        <div className="ml-auto opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100">
+        <div className={cn("ml-auto opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100", show && "opacity-100")}>
           {children}
         </div>
       )}
@@ -173,6 +143,9 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [triages, setTriages] = useState<Record<string, Triage>>({});
+  const settings = useCardModels(dir);
+  const [dialog, setDialog] = useState<DialogTarget | null>(null);
+  const [suggest, setSuggest] = useState<{ status: "loading" } | { status: "ready"; items: Suggestions } | null>(null);
 
   const isLive = (c: Card) =>
     !!liveId && (c.column === "open" || c.column === "wip") && c.id?.toLowerCase() === liveId.toLowerCase();
@@ -245,7 +218,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     try {
       const json = await triage(dir, triagePrompt(board, changelog, card.body ? `${card.text}\n${card.body}` : card.text));
       const result = parseTriage(json, openGroups);
-      setTriages((t) => ({ ...t, [card.raw]: { status: "proposal", spot, result } }));
+      setTriages((t) => ({ ...t, [card.raw]: { status: "proposal", card, spot, result } }));
     } catch (e) {
       clearTriage(card);
       errorToast("Could not triage", e);
@@ -258,14 +231,80 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
       return rest;
     });
 
-  const acceptTriage = (card: Card, spot: Spot, t: Triaged) => {
+  const acceptTriage = (card: Card, spot: Spot, t: Triaged, setting: Setting) => {
     apply((src) => {
       const b = parseBacklog(src);
       const fresh = b.cards.find((c) => c.column === "inbox" && c.raw === card.raw);
       if (!fresh) throw new Error("stale card");
       const before = spot.beforeRaw ? b.cards.find((c) => c.column === "open" && c.raw === spot.beforeRaw) ?? null : null;
       return triageCard(src, fresh, t, before);
-    }).then((ok) => ok && clearTriage(card));
+    }).then((ok) => {
+      if (!ok) return;
+      clearTriage(card);
+      setCardModel(dir, t.id, setting.model, setting.effort).catch((e) => errorToast("Could not save the model", e));
+    });
+  };
+
+  // ----- the card dialog -----
+
+  const columnTitle = (c: ColumnId) => COLUMNS.find((x) => x.id === c)!.title;
+
+  const openCard = (card: Card, column: ColumnId, live: boolean, focusAnswer = false) => {
+    if (live) {
+      const { model, effort } = settingFor(settings, card.id);
+      setDialog({ kind: "view", id: card.id, type: card.type, column: "In progress", title: card.text, body: card.body, notes: [], setting: { model, effort } });
+    } else {
+      setDialog({ kind: "edit", card, column, focusAnswer });
+    }
+  };
+
+  const openDone = (d: DoneEntry) =>
+    setDialog({ kind: "view", id: d.id, type: d.type, column: "Done", title: d.title ?? d.text, body: d.title ? d.text : "", notes: [] });
+
+  /** Resolves true when everything was written, so the dialog may close. */
+  const saveEdit = async (card: Card, edit: CardEdit, withBody: boolean, setting: Setting | null): Promise<boolean> => {
+    let textChanged = true;
+    try {
+      textChanged = saveCard(backlog, card, edit, withBody) !== backlog;
+    } catch {
+      // A stale card: let apply report it.
+    }
+    if (textChanged && !(await apply((src) => saveCard(src, card, edit, withBody)))) return false;
+    if (setting && card.id) {
+      await setCardModel(dir, card.id, setting.model, setting.effort).catch((e) => errorToast("Could not save the model", e));
+    }
+    return true;
+  };
+
+  const proposal = Object.values(triages).find((t) => t.status === "proposal");
+  const target: DialogTarget | null =
+    dialog ?? (proposal?.status === "proposal" ? { kind: "proposal", card: proposal.card, spot: proposal.spot, result: proposal.result } : null);
+
+  const closeDialog = () => {
+    if (dialog) setDialog(null);
+    else if (proposal?.status === "proposal") clearTriage(proposal.card);
+  };
+
+  // ----- suggest models -----
+
+  const startSuggest = async () => {
+    if (suggest) return;
+    const cards = unsetCards(board, settings, isLive);
+    if (!cards.length) {
+      toast.add({ title: "Every Open card has a model" });
+      return;
+    }
+    setSuggest({ status: "loading" });
+    try {
+      const json = await suggestModels(dir, suggestPrompt(cards));
+      const found = parseSuggestions(json, cards.map((c) => c.id!));
+      const items = cards.filter((c) => found[c.id!]).map((c) => ({ id: c.id!, title: c.text, ...found[c.id!] }));
+      if (!items.length) throw new Error("No suggestions came back");
+      setSuggest({ status: "ready", items });
+    } catch (e) {
+      setSuggest(null);
+      errorToast("Could not suggest models", e);
+    }
   };
 
   // ----- delete with undo -----
@@ -280,6 +319,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     }).then((ok) => {
       if (!ok) return;
       clearTriage(card);
+      setDialog((d) => (d?.kind === "edit" && d.card.key === card.key ? null : d));
       toast.add({
         title: `Deleted ${card.id ?? firstWords(card.text)}`,
         timeout: 8000,
@@ -334,6 +374,25 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
       return [edit, ...(card.id && onAnswer ? [{ label: "Answer", icon: MessageSquareReply, onSelect: api.answer }] : []), toOpen, del];
     }
     const first = board.cards.find((c) => c.column === "open" && !isLive(c) && c.group === card.group);
+    const now = settingFor(settings, card.id);
+    const stored = settings[Object.keys(settings).find((k) => k.toLowerCase() === card.id?.toLowerCase()) ?? ""];
+    const save = (model: string | null, effort: string | null) =>
+      setCardModel(dir, card.id!, model, effort).catch((e) => errorToast("Could not save the model", e));
+    const modelEntries: MenuEntry[] = card.id
+      ? [
+          {
+            label: "Model",
+            icon: Cpu,
+            choices: MODELS.map((m) => ({ label: m.charAt(0).toUpperCase() + m.slice(1), current: now.model === m, onSelect: () => save(m, stored?.effort ?? null) })),
+          },
+          {
+            label: "Effort",
+            icon: Gauge,
+            choices: EFFORTS.map((e) => ({ label: e, current: now.effort === e, onSelect: () => save(stored?.model ?? null, e) })),
+          },
+          ...(now.explicit ? [{ label: "Use default", icon: RotateCcw, onSelect: () => save(null, null) } satisfies MenuEntry] : []),
+        ]
+      : [];
     return [
       edit,
       ...(card.id
@@ -345,6 +404,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
             } satisfies MenuEntry,
           ]
         : [triageEntry]),
+      ...modelEntries,
       ...(first && first.line !== card.line
         ? [{ label: "Move to top", icon: ArrowUpToLine, onSelect: () => apply((src) => moveCard(src, card, { column: "open", group: card.group, before: first })) }]
         : []),
@@ -395,7 +455,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
       <ColumnHeader id="done" title="Done" count={done.length} />
       <div role="list" className={LIST}>
         {done.map((d) => (
-          <CardView key={d.key} id={d.id} type={d.type} title={d.title} text={d.text} readOnly />
+          <CardView key={d.key} id={d.id} type={d.type} title={d.title} text={d.text} readOnly onOpen={() => openDone(d)} />
         ))}
       </div>
     </section>
@@ -404,6 +464,27 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
   return (
     <div className="flex min-h-0 flex-1 gap-2 overflow-x-auto px-4 pb-4">
       {COLUMNS.map(({ id: column, title }) => [column === "needs" && doneColumn, renderColumn(column, title)])}
+      <CardDialog
+        target={target}
+        board={board}
+        backlog={backlog}
+        changelog={changelog}
+        settings={settings}
+        columnTitle={columnTitle}
+        onClose={closeDialog}
+        onSave={saveEdit}
+        onAnswer={onAnswer}
+        onDelete={remove}
+        onAccept={acceptTriage}
+      />
+      <SuggestDialog
+        items={suggest?.status === "ready" ? suggest.items : null}
+        onClose={() => setSuggest(null)}
+        onApply={(changes) => {
+          setSuggest(null);
+          setCardModels(dir, changes).catch((e) => errorToast("Could not save the models", e));
+        }}
+      />
     </div>
   );
 
@@ -431,10 +512,15 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
           }
         }}
       >
-        <ColumnHeader id={column} title={title} count={count}>
+        <ColumnHeader id={column} title={title} count={count} show={column === "open" && !!suggest}>
           {column === "inbox" && (
             <Button variant="ghost" size="icon-sm" aria-label="Add to Inbox" onClick={() => setAdding(true)}>
               <Plus />
+            </Button>
+          )}
+          {column === "open" && (
+            <Button variant="ghost" size="icon-sm" aria-label="Suggest models" disabled={!!suggest} onClick={startSuggest}>
+              {suggest?.status === "loading" ? <Spinner className="size-4" /> : <Sparkles />}
             </Button>
           )}
         </ColumnHeader>
@@ -491,12 +577,13 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                         checked={card.checked}
                         notes={column === "needs" ? card.extra : undefined}
                         live={live}
+                        model={card.id ? (({ model, effort, explicit }) => ({ label: settingLabel(model, effort), explicit }))(settingFor(settings, card.id)) : undefined}
                         busy={!!tri}
                         marker={marker(card, column, live)}
                         menu={menuFor(card, column, live)}
                         onDelete={live ? undefined : () => remove(card)}
                         dragging={dragKey === card.key}
-                        onEdit={(title, body) => apply((src) => editCard(src, card, title, body))}
+                        onOpen={(focusAnswer) => openCard(card, column, live, focusAnswer)}
                         onDragStart={(e) => {
                           e.dataTransfer.effectAllowed = "move";
                           e.dataTransfer.setData("text/plain", card.raw);
@@ -508,23 +595,11 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                         }}
                         onDragOver={(e) => overCard(e, column, lane, i)}
                       >
-                        {column === "needs" && card.id && onAnswer && <AnswerBox onSend={(a) => onAnswer(card.id!, a)} />}
                         {tri?.status === "loading" && (
                           <p className="flex items-center gap-2 text-xs text-muted-foreground">
                             <Spinner className="size-4" />
                             Triaging
                           </p>
-                        )}
-                        {tri?.status === "proposal" && (
-                          <TriageProposal
-                            board={board}
-                            backlog={backlog}
-                            changelog={changelog}
-                            result={tri.result}
-                            onAccept={(t) => acceptTriage(card, tri.spot, t)}
-                            onCancel={() => clearTriage(card)}
-                            onDelete={() => remove(card)}
-                          />
                         )}
                       </CardView>
                     </div>

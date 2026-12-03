@@ -205,6 +205,7 @@ pub struct Manager {
     config: Mutex<Config>,
     slots: (Mutex<usize>, Condvar),
     caffeinate: Mutex<Option<Child>>,
+    models_lock: Mutex<()>,
     notify: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -247,7 +248,40 @@ fn state_file(home: &Path, project: &str) -> PathBuf {
     home.join("projects").join(format!("{name}.json"))
 }
 
-pub const TRIAGE_SCHEMA: &str = r#"{"type":"object","properties":{"type":{"type":"string","enum":["bug","ux","feat","ax","chore"]},"group":{"type":["string","null"]},"title":{"type":"string"},"body":{"type":"string"},"letter":{"type":"string"},"duplicateOf":{"type":["string","null"]}},"required":["type","group","title","body","letter","duplicateOf"]}"#;
+pub const TRIAGE_SCHEMA: &str = r#"{"type":"object","properties":{"type":{"type":"string","enum":["bug","ux","feat","ax","chore"]},"group":{"type":["string","null"]},"title":{"type":"string"},"body":{"type":"string"},"letter":{"type":"string"},"duplicateOf":{"type":["string","null"]},"model":{"type":"string","enum":["haiku","sonnet","opus"]},"effort":{"type":"string","enum":["low","medium","high"]}},"required":["type","group","title","body","letter","duplicateOf","model","effort"]}"#;
+
+pub const SUGGEST_SCHEMA: &str = r#"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"model":{"type":"string","enum":["haiku","sonnet","opus"]},"effort":{"type":"string","enum":["low","medium","high"]}},"required":["id","model","effort"]}}},"required":["items"]}"#;
+
+// ---------- the model and effort of each card ----------
+
+pub const MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
+pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
+pub const DEFAULT_MODEL: &str = "sonnet";
+pub const DEFAULT_EFFORT: &str = "medium";
+
+/// One card's setting; a missing field means the default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// A change to one card's setting; both None removes it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ModelChange {
+    pub id: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+pub type CardModels = std::collections::BTreeMap<String, CardModel>;
+
+fn models_file(home: &Path, project: &str) -> PathBuf {
+    let name = Path::new(project).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    home.join("models").join(format!("{name}.json"))
+}
 
 /// The answer inside `claude -p --output-format json`: `structured_output`, else `result`.
 pub fn parse_triage_output(stdout: &str) -> Result<String, String> {
@@ -283,6 +317,7 @@ impl Manager {
             config: Mutex::new(config),
             slots: (Mutex::new(0), Condvar::new()),
             caffeinate: Mutex::new(None),
+            models_lock: Mutex::new(()),
             notify,
         })
     }
@@ -291,10 +326,58 @@ impl Manager {
         &self.home
     }
 
-    fn settings(&self) -> Settings {
+    /// The model and effort stored for an item, else the defaults.
+    fn model_for(&self, project: &str, id: &str) -> (String, String) {
+        let all = self.card_models(project);
+        let found = all.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| v.clone()).unwrap_or_default();
+        (found.model.unwrap_or_else(|| DEFAULT_MODEL.into()), found.effort.unwrap_or_else(|| DEFAULT_EFFORT.into()))
+    }
+
+    /// Every stored card setting of a project, by item ID.
+    pub fn card_models(&self, project: &str) -> CardModels {
+        let _g = self.models_lock.lock().unwrap();
+        read_json(&models_file(&self.home, project))
+    }
+
+    /// Store, or with both None remove, settings; one atomic write.
+    pub fn set_card_models(&self, project: &str, changes: &[ModelChange]) -> Result<(), String> {
+        let valid = |v: &Option<String>, allowed: &[&str], what: &str| match v {
+            Some(x) if !allowed.contains(&x.as_str()) => Err(format!("Unknown {what}: {x}")),
+            _ => Ok(()),
+        };
+        for c in changes {
+            if c.id.trim().is_empty() {
+                return Err("A card needs an ID".into());
+            }
+            valid(&c.model, &MODELS, "model")?;
+            valid(&c.effort, &EFFORTS, "effort")?;
+        }
+        {
+            let _g = self.models_lock.lock().unwrap();
+            let path = models_file(&self.home, project);
+            let mut all: CardModels = read_json(&path);
+            for c in changes {
+                all.retain(|k, _| !k.eq_ignore_ascii_case(&c.id));
+                if c.model.is_some() || c.effort.is_some() {
+                    all.insert(c.id.trim().to_string(), CardModel { model: c.model.clone(), effort: c.effort.clone() });
+                }
+            }
+            write_json(&path, &all);
+        }
+        (self.notify)();
+        Ok(())
+    }
+
+    pub fn set_card_model(&self, project: &str, id: &str, model: Option<String>, effort: Option<String>) -> Result<(), String> {
+        self.set_card_models(project, &[ModelChange { id: id.to_string(), model, effort }])
+    }
+
+    /// The settings for one item's run: the agent command carries that item's model and effort.
+    fn settings_for(&self, project: &str, id: &str) -> Settings {
         let cfg = self.config.lock().unwrap().clone();
         let agent_cmd = if cfg.agent_cmd.is_empty() {
-            runner::claude_cmd(&self.claude_path())
+            let (model, effort) = self.model_for(project, id);
+            runner::claude_cmd(&self.claude_path(), &model, &effort)
         } else {
             cfg.agent_cmd
         };
@@ -428,14 +511,13 @@ impl Manager {
         Ok(())
     }
 
-    /// One model call to turn a raw Inbox line into an item: no tools, JSON
-    /// out. Returns the structured answer as a JSON string.
-    pub fn triage(&self, dir: &str, prompt: &str) -> Result<String, String> {
+    /// One tool-less Haiku call with a JSON schema; the structured answer as a JSON string.
+    fn ask_haiku(&self, dir: &str, prompt: &str, schema: &str, what: &str) -> Result<String, String> {
         if !self.config.lock().unwrap().agent_cmd.is_empty() {
-            return Err("A stand-in agent is set; triage needs Claude Code".into());
+            return Err(format!("A stand-in agent is set; {what} needs Claude Code"));
         }
         let mut cmd = Command::new(self.claude_path());
-        cmd.args(["-p", prompt, "--output-format", "json", "--json-schema", TRIAGE_SCHEMA])
+        cmd.args(["-p", prompt, "--output-format", "json", "--json-schema", schema])
             .args(["--model", "haiku", "--strict-mcp-config", "--tools", ""])
             .env("PATH", &self.path_env)
             .current_dir(dir)
@@ -447,6 +529,17 @@ impl Manager {
         }
         let out = cmd.output().map_err(|e| format!("Could not run claude: {e}"))?;
         parse_triage_output(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// One model call to turn a raw Inbox line into an item: no tools, JSON
+    /// out. Returns the structured answer as a JSON string.
+    pub fn triage(&self, dir: &str, prompt: &str) -> Result<String, String> {
+        self.ask_haiku(dir, prompt, TRIAGE_SCHEMA, "triage")
+    }
+
+    /// One model call proposing a model and effort per card.
+    pub fn suggest_models(&self, dir: &str, prompt: &str) -> Result<String, String> {
+        self.ask_haiku(dir, prompt, SUGGEST_SCHEMA, "suggesting models")
     }
 
     /// Poll usage now and every 10 minutes.
@@ -672,7 +765,7 @@ impl Manager {
             self.update(project, |s| {
                 s.current = Some(Current { item_id: item.id.clone(), phase: "start".into(), detail: String::new(), attempt, started_at: now() });
             });
-            let settings = self.settings();
+            let settings = self.settings_for(project, &item.id);
             let stop_fn = || stop.load(Ordering::SeqCst);
             let mut progress = |phase: &str, detail: &str| {
                 let (phase, detail) = (phase.to_string(), detail.to_string());
@@ -794,6 +887,49 @@ mod tests {
         assert!(parse_triage_output(r#"{"is_error":true,"result":"Not logged in"}"#).unwrap_err().contains("Not logged in"));
         assert!(parse_triage_output("nope").is_err());
         assert!(serde_json::from_str::<serde_json::Value>(TRIAGE_SCHEMA).is_ok());
+    }
+
+    #[test]
+    fn card_models_store_validate_and_clear() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Manager::new(tmp.path().join("home"), String::new(), Box::new(|| {}));
+        let p = tmp.path().join("projects/demo").to_string_lossy().to_string();
+        assert!(m.card_models(&p).is_empty());
+        m.set_card_model(&p, "A1", Some("opus".into()), Some("high".into())).unwrap();
+        m.set_card_model(&p, "A2", Some("haiku".into()), None).unwrap();
+        let all = m.card_models(&p);
+        assert_eq!(all["A1"], CardModel { model: Some("opus".into()), effort: Some("high".into()) });
+        assert_eq!(all["A2"].effort, None);
+        assert!(tmp.path().join("home/models/demo.json").exists());
+        assert!(!tmp.path().join("home/models/demo.json.tmp").exists());
+        assert!(m.set_card_model(&p, "A1", Some("gpt".into()), None).unwrap_err().contains("Unknown model"));
+        assert!(m.set_card_model(&p, "A1", None, Some("max".into())).unwrap_err().contains("Unknown effort"));
+        assert_eq!(m.card_models(&p)["A1"].model.as_deref(), Some("opus"));
+        m.set_card_model(&p, "a1", None, None).unwrap();
+        assert!(!m.card_models(&p).contains_key("A1"));
+        assert!(m.card_models(&p).contains_key("A2"));
+    }
+
+    #[test]
+    fn the_run_reads_the_items_stored_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Manager::new(tmp.path().join("home"), String::new(), Box::new(|| {}));
+        let p = tmp.path().join("projects/demo").to_string_lossy().to_string();
+        m.set_card_model(&p, "A1", Some("opus".into()), Some("high".into())).unwrap();
+        assert!(m.settings_for(&p, "A1").agent_cmd.contains("--model opus --effort high"));
+        assert!(m.settings_for(&p, "A2").agent_cmd.contains("--model sonnet --effort medium"));
+        // A stand-in agent runs as written, with nothing appended.
+        m.set_config(Config { agent_cmd: "true".into(), ..Config::default() });
+        assert_eq!(m.settings_for(&p, "A1").agent_cmd, "true");
+    }
+
+    #[test]
+    fn suggest_refuses_a_stand_in_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Manager::new(tmp.path().to_path_buf(), String::new(), Box::new(|| {}));
+        m.set_config(Config { agent_cmd: "true".into(), ..Config::default() });
+        assert!(m.suggest_models(".", "x").unwrap_err().contains("stand-in"));
+        assert!(serde_json::from_str::<serde_json::Value>(SUGGEST_SCHEMA).is_ok());
     }
 
     #[test]

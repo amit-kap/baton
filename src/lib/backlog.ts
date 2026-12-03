@@ -451,6 +451,101 @@ export function typesLine(board: Board): string | null {
   return line ? line.replace(/^[-*+]\s+/, "").trim() : null;
 }
 
+// ----- model and effort per card -----
+
+export const MODELS = ["haiku", "sonnet", "opus"] as const;
+export const EFFORTS = ["low", "medium", "high"] as const;
+export type Model = (typeof MODELS)[number];
+export type Effort = (typeof EFFORTS)[number];
+export const DEFAULT_MODEL: Model = "sonnet";
+export const DEFAULT_EFFORT: Effort = "medium";
+
+/** What is stored for one card; a missing field means the default. */
+export interface CardSetting {
+  model?: Model;
+  effort?: Effort;
+}
+
+export type CardSettings = Record<string, CardSetting>;
+
+/** How to pick a model and effort; used by triage and by Suggest models. */
+export const MODEL_RULE =
+  "easy work (a typo, rename, copy change, small style tweak, a single file) is haiku with low effort; a standard bounded feature or fix is sonnet with medium effort; hard work (security, migrations, concurrency, architecture, changes across the whole code) is opus with high effort.";
+
+const asModel = (v: unknown): Model | undefined => MODELS.find((m) => m === v);
+const asEffort = (v: unknown): Effort | undefined => EFFORTS.find((e) => e === v);
+
+/** A model and effort from the model's answer, repairing anything out of range. */
+export function repairSetting(model: unknown, effort: unknown): { model: Model; effort: Effort } {
+  return { model: asModel(model) ?? DEFAULT_MODEL, effort: asEffort(effort) ?? DEFAULT_EFFORT };
+}
+
+/** The setting for an ID, matched without regard to case; `explicit` is false when nothing is stored. */
+export function settingFor(settings: CardSettings, id: string | null): { model: Model; effort: Effort; explicit: boolean } {
+  const key = id ? Object.keys(settings).find((k) => k.toLowerCase() === id.toLowerCase()) : undefined;
+  const found = key ? settings[key] : undefined;
+  return { model: asModel(found?.model) ?? DEFAULT_MODEL, effort: asEffort(found?.effort) ?? DEFAULT_EFFORT, explicit: !!(found?.model || found?.effort) };
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** "Sonnet · medium". */
+export const settingLabel = (model: string, effort: string) => `${capital(model)} \u00b7 ${effort}`;
+
+/** Open cards that have an ID and no stored setting. */
+export function unsetCards(board: Board, settings: CardSettings, isLive: (c: Card) => boolean = () => false): Card[] {
+  return board.cards.filter((c) => c.column === "open" && c.id && !isLive(c) && !settingFor(settings, c.id).explicit);
+}
+
+/** The prompt that asks the model for a model and effort per card. */
+export function suggestPrompt(cards: Card[]): string {
+  return [
+    "Pick the Claude model and effort level that should implement each of these backlog items.",
+    `Rule: ${MODEL_RULE}`,
+    "Items:",
+    ...cards.map((c) => `- ${c.id}: ${brief(c.text)}${c.body ? ` (${brief(c.body, 160)})` : ""}`),
+    "Answer with one entry per item, using its ID exactly.",
+  ].join("\n");
+}
+
+/** Read the answer: only IDs that were asked about, each repaired. */
+export function parseSuggestions(json: string, ids: string[]): Record<string, { model: Model; effort: Effort }> {
+  const v = JSON.parse(json) as { items?: { id?: string; model?: string; effort?: string }[] };
+  const out: Record<string, { model: Model; effort: Effort }> = {};
+  for (const it of v.items ?? []) {
+    const id = ids.find((x) => x.toLowerCase() === String(it.id ?? "").toLowerCase());
+    if (id && !out[id]) out[id] = repairSetting(it.model, it.effort);
+  }
+  return out;
+}
+
+export interface CardEdit {
+  title: string;
+  body: string;
+  /** Set only for a card with an ID. */
+  type?: string;
+  /** Set only to move the card to another group of Open. */
+  group?: string | null;
+}
+
+/**
+ * Every change from the card editor, composed on one source string so it is
+ * one write: title and body, then type, then the move to the end of a group.
+ */
+export function saveCard(src: string, card: Card, edit: CardEdit, withBody = true): string {
+  let out = editCard(src, card, edit.title, withBody ? edit.body : undefined);
+  const again = () => {
+    const c = parseBacklog(out).cards.find((x) => x.line === card.line);
+    if (!c) throw new Error("stale card");
+    return c;
+  };
+  if (edit.type && card.id && edit.type !== card.type) out = setType(out, again(), edit.type);
+  if (edit.group !== undefined && edit.group !== card.group && card.column === "open") {
+    out = moveCard(out, again(), { column: "open", group: edit.group });
+  }
+  return out;
+}
+
 const brief = (s: string, n = 80) => {
   const t = s.replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
   return t.length > n ? t.slice(0, n) + "..." : t;
@@ -484,6 +579,7 @@ export function triagePrompt(board: Board, changelogSrc: string | null, note: st
   }
   parts.push(
     "letter is one capital letter for the ID, used only when the group has no IDs yet. duplicateOf is the ID of an existing item this repeats, or null.",
+    `model and effort: ${MODEL_RULE}`,
   );
   return parts.join("\n");
 }
@@ -491,6 +587,8 @@ export function triagePrompt(board: Board, changelogSrc: string | null, note: st
 export interface TriageResult {
   type: string;
   group: string | null;
+  model: Model;
+  effort: Effort;
   /** The title. */
   text: string;
   body: string;
@@ -510,7 +608,8 @@ export function parseTriage(json: string, groups: string[]): TriageResult {
     .map((l) => l.trim())
     .filter(Boolean)
     .join("\n");
-  return { type, group, text: oneLine(String(v.title ?? v.text ?? "")), body, letter, duplicateOf: dup };
+  const { model, effort } = repairSetting(v.model, v.effort);
+  return { type, group, model, effort, text: oneLine(String(v.title ?? v.text ?? "")), body, letter, duplicateOf: dup };
 }
 
 /** The latest `changelog.md` entries, in file order (newest first by the flow's format). */
