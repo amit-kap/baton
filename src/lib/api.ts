@@ -11,6 +11,7 @@ export interface Project {
   version: string | null;
   next: string | null;
   open: string | null;
+  updated: string | null;
 }
 
 export interface BoardFiles {

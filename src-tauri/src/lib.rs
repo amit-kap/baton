@@ -28,6 +28,7 @@ pub struct Project {
     pub version: Option<String>,
     pub next: Option<String>,
     pub open: Option<String>,
+    pub updated: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -99,6 +100,7 @@ pub fn find_projects(root: &Path) -> Result<Vec<Project>, String> {
             version: field("version"),
             next: field("next"),
             open: field("open"),
+            updated: field("updated"),
         });
     }
     out.sort_by_key(|p| p.name.to_lowercase());

@@ -9,7 +9,17 @@ import {
   SidebarMenuItem,
 } from "@amit-kap/glaze/components/sidebar";
 import type { Project, ProjectState } from "../lib/api";
+import { NativeSelect, NativeSelectOption } from "@amit-kap/glaze/components/native-select";
+import { useState } from "react";
+import { SORTS, SORT_LABEL, sortProjects, type SortKey } from "../lib/sortProjects";
 import { MODE_LABEL } from "./RunControls";
+
+const SORT_KEY = "baton.sort";
+
+function savedSort(): SortKey {
+  const v = localStorage.getItem(SORT_KEY);
+  return SORTS.find((k) => k === v) ?? "az";
+}
 
 interface Props {
   projects: Project[];
@@ -35,13 +45,34 @@ const DOT: Record<ProjectState["mode"], StatusDotState> = {
 };
 
 export function ProjectList({ projects, selected, onSelect, states, footer }: Props) {
+  const [sort, setSort] = useState<SortKey>(savedSort);
+  const sorted = sortProjects(projects, sort);
   return (
     <Sidebar collapsible="none" className="h-full w-full">
       <div data-tauri-drag-region className="h-12 shrink-0" />
+      <div className="px-2 pb-2">
+        <NativeSelect
+          size="sm"
+          aria-label="Sort projects"
+          value={sort}
+          onChange={(e) => {
+            const k = e.target.value as SortKey;
+            setSort(k);
+            localStorage.setItem(SORT_KEY, k);
+          }}
+          className="w-full"
+        >
+          {SORTS.map((k) => (
+            <NativeSelectOption key={k} value={k}>
+              {SORT_LABEL[k]}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </div>
       <SidebarContent>
         <SidebarGroup className="p-2 pt-0">
           <SidebarMenu className="gap-1">
-            {projects.map((p) => (
+            {sorted.map((p) => (
               <SidebarMenuItem key={p.path}>
                 <SidebarMenuButton
                   isActive={p.path === selected}
