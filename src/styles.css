@@ -1,0 +1,15 @@
+@import "@amit-kap/glaze/globals.css";
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}

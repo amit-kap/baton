@@ -1,0 +1,89 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "@amit-kap/glaze/components/toast";
+import { onBoardChanged, readBoard, watchProject, writeBacklog } from "./api";
+
+export interface BoardState {
+  backlog: string | null;
+  changelog: string | null;
+  error: string | null;
+  loading: boolean;
+}
+
+/**
+ * One project's board files. `apply` runs an edit on the latest backlog.md
+ * text and writes it; writes run one at a time, and a write whose base no
+ * longer matches the disk is refused and the board reloads.
+ */
+export function useBoard(dir: string | null) {
+  const [state, setState] = useState<BoardState>({ backlog: null, changelog: null, error: null, loading: true });
+  const backlog = useRef<string | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+
+  const load = useCallback(async () => {
+    if (!dir) return;
+    try {
+      const files = await readBoard(dir);
+      backlog.current = files.backlog;
+      setState((s) =>
+        s.backlog === files.backlog && s.changelog === files.changelog && !s.loading && !s.error
+          ? s
+          : { ...files, error: null, loading: false },
+      );
+    } catch (e) {
+      setState({ backlog: null, changelog: null, error: String(e), loading: false });
+    }
+  }, [dir]);
+
+  useEffect(() => {
+    if (!dir) return;
+    setState({ backlog: null, changelog: null, error: null, loading: true });
+    backlog.current = null;
+    load();
+    watchProject(dir).catch((e) => console.error("watch", e));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unlisten = onBoardChanged((changed) => {
+      if (changed !== dir) return;
+      clearTimeout(timer);
+      // A save can fire several events; read once they settle. Queued after
+      // any write in progress so the board never shows a half-applied edit.
+      timer = setTimeout(() => (queue.current = queue.current.then(load)), 80);
+    });
+    return () => {
+      clearTimeout(timer);
+      unlisten.then((f) => f());
+    };
+  }, [dir, load]);
+
+  const apply = useCallback(
+    (edit: (src: string) => string) => {
+      if (!dir) return;
+      queue.current = queue.current.then(async () => {
+        const base = backlog.current;
+        if (base === null) return;
+        let next: string;
+        try {
+          next = edit(base);
+        } catch {
+          toast.add({ title: "The card changed on disk", description: "Reloaded; try again." });
+          return load();
+        }
+        if (next === base) return;
+        try {
+          await writeBacklog(dir, base, next);
+          backlog.current = next;
+          setState((s) => ({ ...s, backlog: next }));
+        } catch (e) {
+          const conflict = String(e).includes("conflict");
+          toast.add({
+            title: conflict ? "backlog.md changed on disk" : "Could not save backlog.md",
+            description: conflict ? "Reloaded; try again." : String(e),
+          });
+          await load();
+        }
+      });
+    },
+    [dir, load],
+  );
+
+  return { ...state, apply, reload: load };
+}
