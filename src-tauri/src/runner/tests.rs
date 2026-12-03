@@ -89,7 +89,7 @@ fn done_merges_one_commit_with_bookkeeping_and_pushes() {
     let backlog = main_file(&f, "backlog.md");
     assert!(!backlog.contains("**D1**"));
     assert_eq!(backlog, BACKLOG.replace("- [ ] **D1** `feat` Write hello.txt.\n", ""));
-    assert!(main_file(&f, "changelog.md").contains("- **D1** `feat` Added hello.txt.\n- **D0**"));
+    assert!(main_file(&f, "changelog.md").contains("- **D1** `feat` Write hello.txt.\n- **D0**"));
     assert!(main_file(&f, "concept.md").contains("open: 1\n"));
     assert!(landed(&f.project, "D1"));
     // Pushed, and cleaned up.

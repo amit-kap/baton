@@ -489,7 +489,7 @@ fn prompt_for(item: &bookkeeping::Item, verify: &str, attempt: u32, previous: &s
          3. Do not edit backlog.md, changelog.md or the concept.md header; Baton does that.\n\
          4. Do not weaken checks: no edits to test, lint or type config, package.json scripts or AGENTS.md, and no deleting tests.\n\
          5. When done, make sure `{verify}` passes.\n\
-         6. End with the verdict: status done (summary: one short sentence for the changelog, what changed for the user, under 20 words), \
+         6. End with the verdict: status done (summary: one short sentence for the commit message, what changed for the user, under 20 words), \
          needs_input (with one clear question for Amit, and options if useful), or failed (say why in question).\n"
     ));
     if attempt > 1 && !previous.is_empty() {
@@ -806,7 +806,8 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
         let changelog_path = p.worktree.join("changelog.md");
         if let Ok(log) = fs::read_to_string(&changelog_path) {
             let ty = item.item_type.as_deref().map(|t| format!(" `{t}`")).unwrap_or_default();
-            let line = format!("- **{}**{ty} {summary}", item.id);
+            // The changelog line is the item's title; the summary goes in the commit message.
+            let line = format!("- **{}**{ty} {}", item.id, item.text.trim());
             fs::write(&changelog_path, bookkeeping::add_changelog_line(&log, &line)).map_err(|e| e.to_string())?;
         }
         let concept_path = p.worktree.join("concept.md");

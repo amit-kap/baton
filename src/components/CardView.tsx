@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import { StatusDot } from "@amit-kap/glaze/components/status-dot";
+import { Input } from "@amit-kap/glaze/components/input";
 import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { cn } from "@amit-kap/glaze/lib/utils";
 import { CardMenuButton, type MenuEntry } from "./CardMenu";
@@ -10,9 +11,12 @@ interface Props {
   type: string | null;
   /** A heading shown above the text (changelog entries without an ID). */
   title?: string | null;
+  /** The card's title, shown on the card. */
   text: string;
+  /** The body, shown and edited only when the card is open. */
+  body?: string;
   checked?: boolean | null;
-  /** Continuation lines, as written (questions, answers, steps). */
+  /** Lines shown on the card under the title (questions waiting for an answer). */
   notes?: string[];
   readOnly?: boolean;
   /** Running now: not draggable or editable. */
@@ -27,7 +31,7 @@ interface Props {
   menu?: (api: { edit: () => void; answer: () => void }) => MenuEntry[];
   /** Delete or Backspace on the focused card. */
   onDelete?: () => void;
-  onEdit?: (text: string) => void;
+  onEdit?: (title: string, body: string) => void;
   onDragStart?: (e: React.DragEvent) => void;
   onDragEnd?: () => void;
   onDragOver?: (e: React.DragEvent) => void;
@@ -36,11 +40,13 @@ interface Props {
 /** Strip Markdown emphasis and code ticks for display only; the file keeps them. */
 const plain = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
 
-export function CardView({ id, type, title, text, checked, notes = [], readOnly, live, dragging, busy, marker, menu, onDelete, onEdit, onDragStart, onDragEnd, onDragOver, children }: Props) {
+export function CardView({ id, type, title, text, body = "", checked, notes = [], readOnly, live, dragging, busy, marker, menu, onDelete, onEdit, onDragStart, onDragEnd, onDragOver, children }: Props) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState(text);
-  const ref = useRef<HTMLTextAreaElement>(null);
+  const [bodyDraft, setBodyDraft] = useState(body);
+  const ref = useRef<HTMLInputElement>(null);
+  const editor = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -54,11 +60,22 @@ export function CardView({ id, type, title, text, checked, notes = [], readOnly,
   const start = () => {
     if (fixed) return;
     setDraft(text);
+    setBodyDraft(body);
     setEditing(true);
   };
   const save = () => {
     setEditing(false);
-    if (draft.trim() && draft.trim() !== text) onEdit?.(draft);
+    if (draft.trim() && (draft.trim() !== text || bodyDraft.trim() !== body.trim())) onEdit?.(draft, bodyDraft);
+  };
+  const editKeys = (e: React.KeyboardEvent, enterSaves: boolean) => {
+    e.stopPropagation();
+    if (e.key === "Enter" && (enterSaves ? !e.shiftKey : e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      save();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setEditing(false);
+    }
   };
 
   const entries =
@@ -114,26 +131,35 @@ export function CardView({ id, type, title, text, checked, notes = [], readOnly,
       )}
       {title && !editing && <p className="text-sm font-medium break-words">{plain(title)}</p>}
       {editing ? (
-        <Textarea
-          ref={ref}
-          value={draft}
-          aria-label="Card text"
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={save}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              save();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              setEditing(false);
-            }
+        <div
+          ref={editor}
+          className="flex flex-col gap-2"
+          onBlur={(e) => {
+            // Save when focus leaves the editor, not when it moves from title to body.
+            if (!editor.current?.contains(e.relatedTarget as Node | null)) save();
           }}
-          className="min-h-24 text-sm"
-        />
+        >
+          <Input
+            ref={ref}
+            size="sm"
+            value={draft}
+            aria-label="Title"
+            placeholder="Title"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => editKeys(e, true)}
+            className="font-medium"
+          />
+          <Textarea
+            value={bodyDraft}
+            aria-label="Body"
+            placeholder="Body"
+            onChange={(e) => setBodyDraft(e.target.value)}
+            onKeyDown={(e) => editKeys(e, false)}
+            className="min-h-24 text-sm"
+          />
+        </div>
       ) : (
-        <p className={cn("line-clamp-6 break-words", entries.length > 0 && !(id || type || live) && "pr-6", (readOnly || checked) && "text-muted-foreground", checked && "line-through")}>
+        <p title={body ? plain(body) : undefined} className={cn("line-clamp-4 break-words", entries.length > 0 && !(id || type || live) && "pr-6", (readOnly || checked) && "text-muted-foreground", checked && "line-through")}>
           {plain(text)}
         </p>
       )}

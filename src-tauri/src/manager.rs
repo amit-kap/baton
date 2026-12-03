@@ -247,7 +247,7 @@ fn state_file(home: &Path, project: &str) -> PathBuf {
     home.join("projects").join(format!("{name}.json"))
 }
 
-pub const TRIAGE_SCHEMA: &str = r#"{"type":"object","properties":{"type":{"type":"string","enum":["bug","ux","feat","ax","chore"]},"group":{"type":["string","null"]},"text":{"type":"string"},"letter":{"type":"string"},"duplicateOf":{"type":["string","null"]}},"required":["type","group","text","letter","duplicateOf"]}"#;
+pub const TRIAGE_SCHEMA: &str = r#"{"type":"object","properties":{"type":{"type":"string","enum":["bug","ux","feat","ax","chore"]},"group":{"type":["string","null"]},"title":{"type":"string"},"body":{"type":"string"},"letter":{"type":"string"},"duplicateOf":{"type":["string","null"]}},"required":["type","group","title","body","letter","duplicateOf"]}"#;
 
 /// The answer inside `claude -p --output-format json`: `structured_output`, else `result`.
 pub fn parse_triage_output(stdout: &str) -> Result<String, String> {

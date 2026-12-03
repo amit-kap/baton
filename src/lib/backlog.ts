@@ -48,6 +48,8 @@ export interface Card {
   textStart: number;
   /** Continuation lines, as written. */
   extra: string[];
+  /** The title is `text`; the body is the continuation lines without their indent. */
+  body: string;
 }
 
 export interface Region {
@@ -94,6 +96,27 @@ export const TYPES = ["bug", "ux", "feat", "ax", "chore"] as const;
 const FENCE = /^\s*(```|~~~)/;
 
 const isBlank = (s: string | undefined) => s === undefined || s.trim() === "";
+
+const indentOf = (s: string) => s.match(/^\s*/)![0];
+
+/** Continuation lines as plain text: the shared indent removed. */
+function bodyOf(extra: string[]): string {
+  if (!extra.length) return "";
+  const cut = Math.min(...extra.map((l) => indentOf(l).length));
+  return extra.map((l) => l.slice(cut).trimEnd()).join("\n");
+}
+
+/**
+ * Body text as continuation lines: each non-blank line indented by `indent`,
+ * keeping any deeper indent the line has (sub-bullets). A blank line would
+ * end the item, so blank lines are dropped.
+ */
+function bodyLines(body: string, indent = "  "): string[] {
+  return body
+    .split(/\r?\n/)
+    .filter((l) => l.trim() !== "")
+    .map((l) => indent + l.trimEnd());
+}
 
 function splitLines(src: string): { lines: string[]; eol: string } {
   const eol = src.includes("\r\n") ? "\r\n" : "\n";
@@ -191,6 +214,7 @@ export function parseBacklog(src: string): Board {
         span,
         raw: lines[i],
         extra: lines.slice(i + 1, i + span),
+        body: bodyOf(lines.slice(i + 1, i + span)),
         ...parsed,
       });
       i += span - 1;
@@ -273,22 +297,36 @@ function removeLines(lines: string[], at: number, span: number): string[] {
 /** One-line text: no line breaks inside a card. */
 const oneLine = (text: string) => text.replace(/\s*\r?\n\s*/g, " ").trim();
 
+/** Split typed text into a title (the first line) and a body (the rest). */
+export function splitTitle(text: string): { title: string; body: string } {
+  const [first, ...rest] = text.trim().split(/\r?\n/);
+  return { title: oneLine(first ?? ""), body: rest.join("\n").trim() };
+}
+
+/** A new Inbox note: the first line is its title, any further lines its body. */
 export function addToInbox(src: string, text: string): string {
-  const t = oneLine(text);
-  if (!t) return src;
+  const { title, body } = splitTitle(text);
+  if (!title) return src;
   const b = parseBacklog(src);
-  const { at, insert } = placement(b, "inbox", [`- ${t}`], null, null);
+  const { at, insert } = placement(b, "inbox", [`- ${title}`, ...bodyLines(body)], null, null);
   return join(b, [...b.lines.slice(0, at), ...insert, ...b.lines.slice(at)]);
 }
 
-export function editCard(src: string, card: Card, text: string): string {
+/**
+ * Set a card's title, and its body when `body` is given. An unchanged body
+ * keeps its lines byte for byte; a changed one is rewritten with the card's
+ * indent.
+ */
+export function editCard(src: string, card: Card, title: string, body?: string): string {
   const b = parseBacklog(src);
-  const t = oneLine(text);
+  const t = oneLine(title);
   if (b.lines[card.line] !== card.raw) throw new Error("stale card");
-  if (!t || t === card.text) return src;
-  const lines = [...b.lines];
-  lines[card.line] = card.raw.slice(0, card.textStart) + t;
-  return join(b, lines);
+  if (!t) return src;
+  const sameBody = body === undefined || body.trim() === card.body.trim();
+  if (t === card.text && sameBody) return src;
+  const head = card.raw.slice(0, card.textStart) + t;
+  const extra = sameBody ? card.extra : bodyLines(body!,(card.extra[0] && indentOf(card.extra[0])) || "  ");
+  return join(b, [...b.lines.slice(0, card.line), head, ...extra, ...b.lines.slice(card.line + card.span)]);
 }
 
 function spliceMove(b: Board, card: Card, item: string[], target: Target): string {
@@ -384,11 +422,14 @@ export interface Triaged {
   id: string;
   type: string;
   group: string | null;
+  /** The title: about 3 to 8 words, one line. */
   text: string;
+  /** The body, written as indented lines under the title. Empty keeps the note's own lines. */
+  body?: string;
 }
 
 /**
- * Turn an Inbox note into an item in Open: `- [ ] **ID** \`type\` text`, at
+ * Turn an Inbox note into an item in Open: `- [ ] **ID** \`type\` title` and its body, at
  * the end of its group, or before `before` when that card is in the group.
  */
 export function triageCard(src: string, card: Card, t: Triaged, before: Card | null = null): string {
@@ -396,7 +437,8 @@ export function triageCard(src: string, card: Card, t: Triaged, before: Card | n
   if (b.lines[card.line] !== card.raw || card.column !== "inbox") throw new Error("stale card");
   const text = oneLine(t.text);
   if (!text) return src;
-  const item = [`- [ ] **${t.id}** \`${t.type}\` ${text}`, ...card.extra.filter((l) => l.trim() !== "")];
+  const body = t.body?.trim() ? bodyLines(t.body) : card.extra.filter((l) => l.trim() !== "");
+  const item = [`- [ ] **${t.id}** \`${t.type}\` ${text}`, ...body];
   const anchor = before && before.column === "open" && before.group === t.group ? before : null;
   return spliceMove(b, card, item, { column: "open", group: t.group, before: anchor });
 }
@@ -413,12 +455,13 @@ const brief = (s: string, n = 80) => {
 };
 
 /** The prompt that asks the model to turn one raw Inbox line into an item. */
-export function triagePrompt(board: Board, changelogSrc: string | null, line: string): string {
+export function triagePrompt(board: Board, changelogSrc: string | null, note: string): string {
   const open = board.sections.find((s) => s.column === "open");
   const itemLine = (c: Card) => `  - ${c.id ?? "(no ID)"}: ${brief(c.text)}`;
   const parts: string[] = [
-    "Turn this raw Inbox line from a project backlog into one backlog item: pick its type, pick its group, write it clearly in one plain line, and flag it if it duplicates an existing item.",
-    `Inbox line: ${line.trim()}`,
+    "Turn this raw Inbox note from a project backlog into one backlog item: pick its type, pick its group, write a short title and a body, and flag it if it duplicates an existing item.",
+    "title is a plain title of about 3 to 8 words on one line, without the ID or type. body says what to do and why in plain words, keeping every detail from the note: one to four short lines separated by newlines, no blank lines.",
+    `Inbox note: ${note.trim()}`,
   ];
   const types = typesLine(board);
   if (types) parts.push(types);
@@ -446,19 +489,26 @@ export function triagePrompt(board: Board, changelogSrc: string | null, line: st
 export interface TriageResult {
   type: string;
   group: string | null;
+  /** The title. */
   text: string;
+  body: string;
   letter: string;
   duplicateOf: string | null;
 }
 
 /** Read the model's answer, repairing anything out of range. */
 export function parseTriage(json: string, groups: string[]): TriageResult {
-  const v = JSON.parse(json) as Partial<TriageResult>;
+  const v = JSON.parse(json) as Partial<TriageResult> & { title?: string };
   const type = TYPES.includes(v.type as (typeof TYPES)[number]) ? (v.type as string) : "feat";
   const group = groups.length ? (groups.includes(v.group ?? "") ? (v.group as string) : groups[0]) : null;
   const letter = /^[A-Z]$/.test(v.letter ?? "") ? (v.letter as string) : "X";
   const dup = typeof v.duplicateOf === "string" && isId(v.duplicateOf) ? v.duplicateOf : null;
-  return { type, group, text: oneLine(String(v.text ?? "")), letter, duplicateOf: dup };
+  const body = String(v.body ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join("\n");
+  return { type, group, text: oneLine(String(v.title ?? v.text ?? "")), body, letter, duplicateOf: dup };
 }
 
 /** The latest `changelog.md` entries, in file order (newest first by the flow's format). */

@@ -243,7 +243,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     if (triages[card.raw]) return;
     setTriages((t) => ({ ...t, [card.raw]: { status: "loading", spot } }));
     try {
-      const json = await triage(dir, triagePrompt(board, changelog, card.text));
+      const json = await triage(dir, triagePrompt(board, changelog, card.body ? `${card.text}\n${card.body}` : card.text));
       const result = parseTriage(json, openGroups);
       setTriages((t) => ({ ...t, [card.raw]: { status: "proposal", spot, result } }));
     } catch (e) {
@@ -487,15 +487,16 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                         id={card.id}
                         type={card.type}
                         text={card.text}
+                        body={card.body}
                         checked={card.checked}
-                        notes={card.extra}
+                        notes={column === "needs" ? card.extra : undefined}
                         live={live}
                         busy={!!tri}
                         marker={marker(card, column, live)}
                         menu={menuFor(card, column, live)}
                         onDelete={live ? undefined : () => remove(card)}
                         dragging={dragKey === card.key}
-                        onEdit={(text) => apply((src) => editCard(src, card, text))}
+                        onEdit={(title, body) => apply((src) => editCard(src, card, title, body))}
                         onDragStart={(e) => {
                           e.dataTransfer.effectAllowed = "move";
                           e.dataTransfer.setData("text/plain", card.raw);

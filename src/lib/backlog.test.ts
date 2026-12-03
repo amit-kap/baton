@@ -80,9 +80,35 @@ describe("edits keep the format", () => {
 
   it("edits only the text, keeping bullet, checkbox, ID and type", () => {
     const c = byId(duet, "S15");
-    const out = editCard(duet, c, "Home: sort files three ways.\n(Amit)");
+    const out = editCard(duet, c, "Home: sort files three ways.\n(Amit)", c.body);
     expect(byId(out, "S15").raw).toBe("- [ ] **S15** `feat` Home: sort files three ways. (Amit)");
     keepsOrder(duet, out, [c.raw, byId(out, "S15").raw]);
+  });
+
+  it("reads the title and body, and edits them separately", () => {
+    const src = "## Open items\n\n- [ ] **A1** `feat` Short title\n  First line.\n    - sub\n- [ ] **A2** `bug` two\n";
+    const c = byId(src, "A1");
+    expect(c.text).toBe("Short title");
+    expect(c.body).toBe("First line.\n  - sub");
+    // Title only: the body lines stay byte for byte.
+    expect(editCard(src, c, "New title")).toBe(src.replace("Short title", "New title"));
+    expect(editCard(src, c, "New title", c.body)).toBe(src.replace("Short title", "New title"));
+    // Body: rewritten with the card's indent; blank lines dropped.
+    const out = editCard(src, c, "Short title", "One.\n\n- two");
+    expect(out).toBe("## Open items\n\n- [ ] **A1** `feat` Short title\n  One.\n  - two\n- [ ] **A2** `bug` two\n");
+    // Clearing the body removes its lines.
+    expect(editCard(src, c, "Short title", "  ")).toBe("## Open items\n\n- [ ] **A1** `feat` Short title\n- [ ] **A2** `bug` two\n");
+    // A card without a body gets one.
+    const two = byId(src, "A2");
+    expect(editCard(src, two, "two", "why")).toBe(src.replace("`bug` two\n", "`bug` two\n  why\n"));
+    expect(editCard(src, c, "Short title", c.body)).toBe(src);
+  });
+
+  it("adds a multi-line Inbox note as a title and a body", () => {
+    const out = addToInbox(baton, "first idea\nmore about it\n\nand this");
+    expect(out).toContain("## Inbox\n- first idea\n  more about it\n  and this\n\n## Open items");
+    const c = byText(out, "first idea");
+    expect(c).toMatchObject({ text: "first idea", body: "more about it\nand this" });
   });
 
   it("moves Open → WIP, creating In progress before Parked, and back", () => {
@@ -241,6 +267,13 @@ describe("delete, type and triage", () => {
     expect(out).toBe("## Inbox\n\n## Open items\n- [ ] **B1** `bug` a\n- [ ] **B2** `feat` Rough idea\n  - detail\n");
   });
 
+  it("writes the triaged body as indented lines in place of the note's own", () => {
+    const src = "## Inbox\n- rough idea\n  - detail\n\n## Open items\n- [ ] **B1** `bug` a\n";
+    const out = triageCard(src, byText(src, "rough idea"), { id: "B2", type: "feat", group: null, text: "Rough idea", body: "Do it.\n\nWhy: detail." });
+    expect(out).toBe("## Inbox\n\n## Open items\n- [ ] **B1** `bug` a\n- [ ] **B2** `feat` Rough idea\n  Do it.\n  Why: detail.\n");
+    expect(byId(out, "B2")).toMatchObject({ text: "Rough idea", body: "Do it.\nWhy: detail." });
+  });
+
   it("refuses a stale or non-Inbox card", () => {
     const note = byText(duet, "ungroup a frame");
     expect(() => triageCard(duet.replace("ungroup", "regroup"), note, { id: "C31", type: "ux", group: "Canvas", text: "x" })).toThrow();
@@ -251,7 +284,8 @@ describe("delete, type and triage", () => {
 describe("triage prompt", () => {
   it("lists the types, groups, items and recent work", () => {
     const p = triagePrompt(parseBacklog(duet), duetLog, "make it faster");
-    expect(p).toContain("Inbox line: make it faster");
+    expect(p).toContain("Inbox note: make it faster");
+    expect(p).toContain("3 to 8 words");
     expect(p).toContain("**Types:**");
     expect(p).toContain("- Canvas\n  - C25:");
     expect(p).toContain("Recently done:\n  - Q9:");
@@ -267,9 +301,11 @@ describe("triage prompt", () => {
 
   it("reads and repairs the answer", () => {
     const ok = parseTriage('{"type":"ux","group":"Canvas","text":" a\\nb ","letter":"C","duplicateOf":"C25"}', ["Canvas", "Text"]);
-    expect(ok).toEqual({ type: "ux", group: "Canvas", text: "a b", letter: "C", duplicateOf: "C25" });
+    expect(ok).toEqual({ type: "ux", group: "Canvas", text: "a b", body: "", letter: "C", duplicateOf: "C25" });
     const bad = parseTriage('{"type":"nope","group":"Elsewhere","text":"t","letter":"cc","duplicateOf":"hello"}', ["Canvas"]);
-    expect(bad).toEqual({ type: "feat", group: "Canvas", text: "t", letter: "X", duplicateOf: null });
+    expect(bad).toEqual({ type: "feat", group: "Canvas", text: "t", body: "", letter: "X", duplicateOf: null });
+    const titled = parseTriage('{"type":"ux","group":null,"title":" Short\\ntitle ","body":"  one\\n\\n two ","letter":"C","duplicateOf":null}', []);
+    expect(titled).toMatchObject({ text: "Short title", body: "one\ntwo" });
     expect(parseTriage('{"type":"bug","group":"Canvas","text":"t","letter":"B","duplicateOf":null}', []).group).toBeNull();
   });
 });

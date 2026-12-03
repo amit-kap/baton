@@ -26,14 +26,15 @@ export function TriageProposal({ board, backlog, changelog, result, onAccept, on
   const [touched, setTouched] = useState(false);
   const [type, setType] = useState(result.type);
   const [text, setText] = useState(result.text);
+  const [body, setBody] = useState(result.body);
   const [error, setError] = useState<string | null>(null);
 
   const accept = () => {
     const wanted = id.trim();
     if (!isId(wanted)) return setError("Use an ID like U22");
     if (idInUse(backlog, changelog, wanted)) return setError(`${wanted} is already used`);
-    if (!text.trim()) return setError("Write the item");
-    onAccept({ id: wanted, type, group, text });
+    if (!text.trim()) return setError("Write a title");
+    onAccept({ id: wanted, type, group, text, body });
   };
 
   return (
@@ -83,16 +84,31 @@ export function TriageProposal({ board, backlog, changelog, result, onAccept, on
           ))}
         </NativeSelect>
       )}
-      <Textarea
+      <Input
+        size="sm"
         value={text}
-        aria-label="Wording"
-        className="min-h-16 text-sm"
+        aria-label="Title"
+        placeholder="Title"
+        className="font-medium"
         onChange={(e) => {
           setText(e.target.value);
           setError(null);
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            accept();
+          }
+        }}
+      />
+      <Textarea
+        value={body}
+        aria-label="Body"
+        placeholder="Body"
+        className="min-h-20 text-sm"
+        onChange={(e) => setBody(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             accept();
           }
