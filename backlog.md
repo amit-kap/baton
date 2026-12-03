@@ -7,9 +7,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **A3** `feat` Triage from the item modal
-  Allow triage from the item modal.
-  - Question: The shell denied `npm test && npm run build && cargo test`, so nothing is verified. Can you run it (or allow it) and re-run this item? The Triage button is disabled while the modal has unsaved edits. Options: Run the verify command yourself and mark done if it passes / Allow npm and cargo commands and re-run this item.
 - [ ] **A4** `ux` Always show + button in inbox column
   Show the '+' button in the inbox column at all times.
   Do not hide it in any state.
