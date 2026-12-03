@@ -1,0 +1,311 @@
+# Baton runner — design note (v0.2)
+
+Date: 2026-12-03. Scope: the part of Baton that runs Claude Code unattended, per project.
+CLI facts were checked against the official docs on 2026-12-03. Anything not confirmed is marked **UNVERIFIED**.
+
+Source keys (all under https://code.claude.com/docs/en/ unless a full URL is given):
+
+- [H] `headless` · [CLI] `cli-reference` · [PM] `permission-modes` · [WT] `worktrees` · [SL] `statusline`
+- [SDK] `agent-sdk/typescript` · [COST] `costs` · [ERR] `errors`
+- [S1] https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan
+- [S2] https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan
+
+## 0. Shape
+One serial loop per project, several projects in parallel. Each item gets its own branch and worktree.
+The agent only edits files. The runner (Rust side of Tauri) owns the rest: worktrees, installs, commits, verify, merge, bookkeeping, limits, recovery.
+
+The rule that makes "no review gate" safe: **the agent's "done" is only a claim. The runner's own verify exit code on the exact commit that lands is the truth.**
+
+## 1. Running Claude Code unattended
+### Recommendation
+Spawn one `claude -p` child per item, with the child's working directory set to the item worktree ([CLI] lists no working-directory flag for a session; `--cwd` there only filters `claude agents`. Use the process cwd).
+
+```bash
+claude -p "Implement the backlog item given on stdin. Follow AGENTS.md." \
+  --output-format stream-json --verbose --include-partial-messages \
+  --json-schema "$(cat verdict.schema.json)" \
+  --permission-mode acceptEdits --permission-prompts none \
+  --allowedTools "Bash(pnpm *)" "Bash(npm *)" "Bash(npx *)" "Bash(node *)" \
+  --disallowedTools "Bash(git push *)" "Bash(git worktree *)" "Bash(git checkout *)" "Bash(git switch *)" \
+  --strict-mcp-config --max-turns 150 \
+  --session-id "$RUN_UUID" --debug-file "$RUN_DIR/claude-debug.log" \
+  < "$RUN_DIR/prompt.md"
+```
+
+What each part does, with its source:
+
+1. `-p` runs without the interactive UI; exit code is 0 on success and non-zero on failure [H].
+2. `stream-json` gives newline-delimited JSON events; the docs pair it with `--verbose`, and `--include-partial-messages` adds token deltas [H][CLI]. Baton uses the deltas as a liveness signal, not for display.
+3. `--json-schema` returns validated JSON in `structured_output` of the result; the field is missing when the run ends without valid output [H][CLI]. Docs show it with `--output-format json`; the combination with `stream-json` is **UNVERIFIED** (the result message type does carry `structured_output` [SDK]).
+4. `acceptEdits` auto-approves file edits and `mkdir/touch/mv/cp` inside the working directory only; other shell commands need an allow rule [H][PM].
+5. `--permission-prompts none` turns anything that would prompt into a denial and the run continues; needs v2.1.259+ [H][CLI]. Denials are listed in `permission_denials` on the result [H].
+6. Writes to protected paths (`.git`, `.claude`, `.husky`, `.npmrc`, `.mcp.json`...) are never pre-approved by allow rules, so they are denied here [PM].
+7. Deny rules apply in every mode [PM]. Bash rules match the command text "as written" [CLI], so treat them as guard rails, not a sandbox.
+8. `--strict-mcp-config` with no `--mcp-config` skips his user and project MCP servers [CLI]. Saves tokens on every turn.
+9. `--max-turns` has no limit by default, print mode only [CLI]. `--max-budget-usd` exists but checks a client-side dollar estimate [CLI]; whether it is meaningful under a Pro login is **UNVERIFIED**, so do not rely on it.
+10. `--session-id` takes a UUID [CLI], so Baton knows the session before the first event.
+
+Do **not** use `--bare`: bare mode never reads the OAuth login or keychain and skips CLAUDE.md [H]. Baton needs both.
+Without `--bare`, a `-p` run loads CLAUDE.md, hooks and skills like an interactive session and shows no trust dialog [H].
+
+Minimum CLI version: 2.1.302 (from that version a `-p` run with no mode set starts in Manual and denies what needs approval [H]). Baton checks `claude --version` and `claude auth status` (JSON, `authMethod` should be `claude.ai`) at start [CLI].
+
+The agent does not use git. The prompt says: no commit, no branch switch, no push, no dev servers or background commands.
+The runner commits whatever is in the worktree after the run ends. This keeps the allowlist tiny.
+
+### Machine-readable verdict
+```json
+{ "status": "done | needs_input | failed",
+  "summary": "one sentence for changelog.md",
+  "question": "clear question for Amit, empty unless needs_input",
+  "options": ["optional suggested answers"],
+  "decisions": 0 }
+```
+
+Mapping rules (never "done" by default):
+
+1. `status=done` → runner goes on to its own verify (section 3).
+2. `status=needs_input` or `failed` → Needs input, with `question` (or the failure text).
+3. No `structured_output`, non-zero exit, `is_error`, or a result subtype other than `success` (`error_max_turns`, `error_during_execution`, `error_max_budget_usd`, `error_max_structured_output_retries` [SDK]) → Needs input: "run ended without a verdict", log attached.
+4. Usage-limit rejection is the one exception: the item is requeued, not sent to Needs input (section 4).
+
+Fallback if the schema path proves flaky: the agent writes `.baton/verdict.json` in the worktree (excluded from git). Same rules.
+
+### Stopping
+1. Pause = set a flag. The current item finishes; nothing new starts. No signal is sent.
+2. Stop now = SIGINT first, which ends the turn cleanly; then SIGTERM, which exits with code 143, kills any running Bash process tree and leaves the turn unfinished [H]. SIGKILL after a 10 s grace.
+3. A stopped item is "interrupted": WIP is committed on its branch and the card returns to the top of Open.
+
+### Main risk
+The docs say `--bare` will become the default for `-p` in a future release [H]. That would silently drop CLAUDE.md and the subscription login.
+Mitigation: pin the CLI version Baton was tested with, read the `system/init` event on every run, and refuse to start after an untested upgrade.
+
+Second risk: a GUI app does not inherit the shell PATH, so `claude`, `node`, `pnpm` may not resolve. Resolve them once through a login shell and store absolute paths.
+
+## 2. Worktrees
+### Recommendation
+Baton creates worktrees itself with plain git. It does not use `claude --worktree`. Reasons:
+
+1. `--worktree` branches from the remote default branch by default, or from the current HEAD with `worktree.baseRef: "head"` [WT]. Baton fetches before creating each worktree; items start from local `main`, which matches `origin/main` after Baton's pushes unless a push is pending.
+2. After a `-p` run Claude Code does not clean up its worktree and leaves its lock in place [WT]. Baton would have to clean up anyway.
+3. Baton needs to control the path, branch name and reuse.
+
+Layout and naming:
+
+```
+~/Personal/Projects/.baton/worktrees/<project>/<id>/     item worktree, branch baton/<id>
+~/Personal/Projects/.baton/worktrees/<project>/_ops/     detached, for backlog-only commits
+```
+
+1. `<id>` and branch names are lower-cased. On a case-insensitive disk `baton/D-12` and `baton/d-12` are the same ref file.
+2. No plain branch named `baton` may exist (a ref cannot be both a file and a folder).
+3. Keeping worktrees under `Projects/` keeps parent-folder instruction files in reach, as in a normal session (parent-folder loading is **UNVERIFIED** here; check before relying on it).
+
+Lifecycle:
+
+1. Create: `git -C <project> worktree add -b baton/<id> <path> main`.
+2. Reuse: if `baton/<id>` already exists (answered Needs input, or interrupted run), `git worktree add <path> baton/<id>` and continue from there.
+3. Needs input: commit WIP on the branch, remove the worktree folder, keep the branch. Disk stays small while Amit thinks.
+4. Done: `git worktree remove --force <path>`, `git branch -D baton/<id>`, `git worktree prune`.
+5. Launch sweep: remove any worktree with no matching entry in the state file (after committing WIP if it has changes).
+
+Dependencies (the runner installs, before the agent starts, so no tokens are spent on it):
+
+1. pnpm projects (Duet): `pnpm install --frozen-lockfile --prefer-offline`. The pnpm store hard-links files, so a new worktree costs seconds and little disk.
+2. npm projects: `npm ci --prefer-offline`. Slower and a full copy per worktree. Acceptable for v0.2.
+3. Later speed-up for npm: clone the main folder's `node_modules` with APFS copy-on-write (`cp -c -R`) when the lockfile hash matches. Read-only on his folder.
+4. Never symlink `node_modules` from his folder. An agent adding a package would then change his checkout.
+5. Reinstall whenever the lockfile changes (after the agent's work, or after a rebase).
+
+Two projects at once: separate repos, worktrees and child processes. They share only the Claude account limit (section 4) and CPU. Default cap: 2 running projects on Pro, editable.
+Within one project the loop is serial: one item at a time.
+
+Never touching his folder: every Baton git command with a working tree runs in a Baton worktree. The single exception is the fast-forward in section 3.
+
+### Main risk
+Relative paths that leave the repo break in a worktree, because the folder depth differs. Checked 2026-12-03: Duet and the personal website install Glaze from npm (`@amit-kap/glaze`, pinned), not by a relative path, so this is not a risk today.
+Second risk: gitignored files such as `.env` are missing in a new worktree. Copy a per-project list at creation (same idea as `.worktreeinclude` [WT]).
+
+## 3. Merge safety
+### What "verify passed" means
+The runner runs the project's verify command itself, in the item worktree, and checks exit code 0. The agent's own verify run does not count.
+
+1. The verify command is read from `AGENTS.md` **on `main`**, not from the worktree. Convention: one line `Verify: \`pnpm verify\``. No line, no Start.
+2. Verify runs on the final commit: rebased on current `main`, with the bookkeeping edits already in it. The tree that was verified is the tree that lands.
+3. Verify has its own timeout (default 15 min) and its output goes to `verify.log`.
+
+Safety-net guard (cheap, replaces the human gate): if the diff changes `package.json` scripts, lint/test/TS/CI config, `AGENTS.md`, or deletes test files, the item goes to Needs input ("this change touches the checks") instead of merging.
+
+### Sequence after the agent says done
+All steps run in the item worktree, under the repo lock from step 6 on.
+
+1. `git add -A && git commit` (runner commits the agent's work).
+2. Squash to one commit: `git reset --soft $(git merge-base main HEAD) && git commit`.
+3. `git rebase main`. On conflict: abort, give the agent one fresh run to resolve on top of new `main`, then Needs input.
+4. Bookkeeping, by the runner, amended into the same commit: remove the item from `backlog.md`, add the `changelog.md` line, set `updated` and `open` in the `concept.md` header.
+5. Reinstall if the lockfile changed. Run verify. Fail → Needs input with the tail of `verify.log`.
+6. Take the repo lock. If `main` moved since step 3, release and go back to step 3 (max 3 rounds).
+7. Publish commit `C` (below), release the lock, clean up.
+
+Commit message: `<ID>: <summary>` plus trailers `Baton-Item: <ID>` and `Baton-Run: <runId>`. The trailer makes recovery idempotent.
+
+### Publishing to `main` and his checkout
+`main` is checked out in his own folder, so Baton cannot check it out elsewhere. Two cases:
+
+1. His folder is on `main`: `git -C <project> merge --ff-only C`. Git updates his files, and refuses atomically if that would overwrite uncommitted or untracked files of his.
+2. His folder is on another branch: `git update-ref refs/heads/main C <old-main>` (compare-and-swap; his files are not touched).
+
+If case 1 is refused, nothing is lost. The card shows "Merged work is waiting: your uncommitted changes in `<file>` block it", the project loop pauses, and Baton retries when the folder changes.
+Never use `update-ref` while he is on `main`: his folder would then show the merge as phantom reverse changes.
+
+This fast-forward is the only write Baton ever makes in his folder. It is the same thing a `git pull` would do.
+
+### Backlog writes use the same path
+Moves that must survive and be visible to his other agents are small commits made in the `_ops` worktree and published the same way: item → Needs input (with the question), answer → back to Open (answer attached), new Inbox line from the UI.
+"In progress" is not committed. It is shown from Baton's state (a live run exists).
+
+### Lock
+One mutex per repo inside the app, plus a lock file `<project>/.git/baton.lock` (flock) for a crashed or second instance. It covers "check main, publish". Item merges and backlog commits both take it.
+
+### Push
+Decided by Amit 2026-12-03: **Baton pushes automatically.** Automation is the point; a manual push step would undo it.
+
+1. Order per card: verify passes on the rebased squash commit → merge into local `main` → `git push origin main`.
+2. Before pushing, `git fetch origin`. If `origin/main` moved, rebase the squash commit onto it, re-run verify, then push. If the rebase or verify fails, the card goes to Needs input and nothing is pushed.
+3. Push runs as Amit with his own SSH setup (keys in ssh-agent / macOS Keychain). It must never wait on a prompt: run with `GIT_SSH_COMMAND="ssh -o BatchMode=yes"`. If auth fails, the project shows "Push failed" with the error and pauses; merged commits stay local until the next successful push.
+4. No pull requests: the change goes straight to `main` (also decided 2026-12-03). The changelog line has no PR slot: `- **ID** \`type\` sentence. · DECISIONS n`, and the commit subject starts with the ID.
+5. Offline: merges continue locally; pushes retry on the next card and on reconnect.
+
+### Working by hand next to Baton
+Decided with Amit 2026-12-03. Each project is either **Running** or **Paused**, and that decides who owns its flow.
+
+1. **Running:** Baton owns the project's flow: `backlog.md`, merges into `main`, pushes. Amit can still work in his own Claude Code session, but adds new items through Baton's Inbox (the app, or `/pipeline add`) rather than editing `backlog.md` by hand.
+2. **Paused:** the project is fully Amit's, with the regular process: his branches, merges, pushes and backlog edits. Baton shows the board and does nothing.
+3. **Start after manual work:** Baton picks up from whatever state `main` and `backlog.md` are in (it fetches first).
+
+Where the two meet while Running:
+1. **`main` moves under him.** Baton pushes from its own worktree and never touches his checkout when it has uncommitted work; his session sees `origin/main` ahead and pulls, as with a teammate.
+2. **He pushes first.** Baton fetches, rebases the card onto his commits and re-verifies before pushing. A conflict sends the card to Needs input; his work wins.
+3. **Awareness:** a Running project shows a warning when Baton sees uncommitted changes or unpushed commits in his checkout.
+
+### Main risk
+Verify is only as strong as the project's tests, and green tests do not prove the feature is right. The guard above stops the agent from weakening the checks; it does not create missing tests.
+Second risk: he edits `backlog.md` by hand without committing, which blocks every fast-forward. Mitigation: add and reorder through Baton (it commits at once), and offer "commit my backlog edits" on the blocked card.
+
+## 4. Usage limits
+### What the docs give
+Plainly: **I found no documented command, file or API that lets another app read the plan's 5-hour and weekly usage on demand.** The documented places are:
+
+1. The interactive `/usage` screen: plan usage bars for subscribers [COST]. Also claude.ai Settings > Usage [COST].
+2. Status line input: the script gets `rate_limits.five_hour` and `rate_limits.seven_day`, each with `used_percentage` (0–100) and `resets_at` (Unix seconds). Pro/Max/Ultra only, only after the first API response of a session, and each window can be absent [SL].
+3. Stream event `rate_limit_event` with `status` (`allowed`, `allowed_warning`, `rejected`), optional `resetsAt`, `utilization`, `overageEnabled` [SDK]. It is described as emitted when the session meets a rate limit, so it is not a steady feed. It does not name the window.
+4. Error text "You've hit your session limit" / "You've hit your weekly limit" [ERR][COST], and retry events `system/api_retry` with `error: "rate_limit"` [H].
+
+Billing facts: `claude -p` on a plan login draws from the subscription limits [S1]. Pro has a five-hour session limit and a weekly limit, shared between Claude and Claude Code [S2]. So chat use in claude.ai also moves these numbers.
+
+### Recommendation (honest fallback, three layers)
+1. **From Baton's own runs (always on).** Parse `rate_limit_event`, `api_retry` and limit errors from each run's stream. That the CLI's `stream-json` output carries `rate_limit_event`, and how often, is **UNVERIFIED**: first spike of the build.
+2. **Status line tap (opt-in, gives the real percentages).** A user-level status line script that also writes the `rate_limits` object to `~/Library/Application Support/Baton/usage.json`. It only refreshes while Amit has an interactive Claude Code session open (a status line in `-p` runs is **UNVERIFIED**; assume none). Baton shows him the settings snippet; it does not edit `~/.claude/settings.json` on its own.
+3. **Spike:** `claude -p "/usage"`. The SDK reference says the output of commands like `/usage` sent as a prompt arrives as an assistant message [SDK]. Whether it includes the plan bars is **UNVERIFIED**.
+
+Not recommended: calling claude.ai's private usage endpoint with his login token. Undocumented and fragile.
+UI: two bars (5-hour, weekly), reset times, and always "as of HH:MM · source". When there is no fresh number, show "unknown", never a guess.
+
+### Policy near a limit
+The limit is per account, so the policy is global across projects.
+
+1. 5-hour ≥ 85% or weekly ≥ 90% (editable), or any `allowed_warning`: finish current items, start nothing new, show "Holding: near limit, resets HH:MM".
+2. `rejected` or a limit error mid-item: commit WIP, mark the run interrupted, put the card back at the top of Open. Not Needs input.
+3. All running projects go to "Waiting for limit" and resume on their own at `resetsAt` + 2 min (or the reset time parsed from the message).
+4. If usage credits are on (`overageEnabled` [SDK]), stop at the limit anyway. Baton never spends credits on its own.
+5. Make sure `ANTHROPIC_API_KEY` is not in the child's environment, so runs stay on the plan (precedence is **UNVERIFIED**; removing it is harmless).
+
+### Main risk
+Usage numbers will sometimes be stale or missing, so Baton may start an item it cannot finish. Cost of that: one interrupted run that resumes after the reset. Acceptable.
+
+## 5. Failure handling
+### Recommendation
+| Case | Detection | Action |
+|---|---|---|
+| Crashed run | child exits non-zero, no verdict | commit WIP, attempt+1, card to top of Open; second failure → Needs input with log |
+| Hung run | no stream event for 10 min, or item wall clock > 90 min | SIGINT → SIGTERM → SIGKILL on the process group, then as crashed |
+| Hung verify/install | own timeouts (15 / 10 min) | kill process group → Needs input with log tail |
+| Mac sleep | wake notification, or clock jump > 2 min between ticks | reset stall timers, 3 min grace; if the child died, as crashed |
+| App quit | quit handler | ask: "Finish current items" (default) or "Stop now" |
+| App crash | on next launch: state says running | recovery below |
+
+Notes:
+
+1. Liveness: a running tool emits a `tool_progress` heartbeat every 30 s in the main conversation [SDK], and partial messages cover model output. Silence for 10 min is a real stall.
+2. A `-p` run can wait up to 10 minutes for background work at exit [H]. The prompt forbids background commands; the wall clock catches the rest.
+3. Claude Code already retries transient API failures up to 10 times with backoff [ERR], so short network drops after wake need no Baton logic.
+
+Preventing sleep: while any project runs, hold `caffeinate -i -w <baton pid>` (later: an IOPMAssertion `PreventUserIdleSystemSleep` from Rust). This stops idle sleep only.
+Closing the lid on battery still sleeps the Mac. Baton treats that as a pause it recovers from.
+
+Recovery on launch, per project, from the state file:
+
+1. Kill any leftover child recorded in state (pid + start time must match).
+2. Phase `agent`, `committing` or `verifying`: commit WIP, mark the run interrupted, card to top of Open.
+3. Phase `merging`: if `main` has a commit with `Baton-Item: <ID>`, finish cleanup and mark Done. Otherwise redo from the rebase step.
+4. Projects that were running come back **paused**, with a banner "Resume?". Baton never starts spending usage on launch without a click.
+
+Log per run, opened from the card:
+
+```
+~/Library/Application Support/Baton/runs/<project>/<id>/<runId>/
+  prompt.md  events.ndjson  verify.log  verdict.json  meta.json  claude-debug.log
+```
+
+The card shows a timeline built from `events.ndjson` (tool calls, denials, final message) and a button to open the folder. Keep the last 20 runs per project.
+
+### Main risk
+A resumed item starts a fresh run on a half-finished branch and may redo or misread earlier work. Mitigation: the prompt for attempt 2+ includes the previous run's last message and `git diff main --stat`.
+Resuming the same session with `--resume <session-id>` [H] is a later optimisation.
+
+## 6. Card lifecycle
+```
+            add (UI)              triage (Amit / pipeline skill)
+  [Inbox] ───────────────────────────────► [Open] ◄──────────────────────────┐
+                                             │ Start, top item               │
+                                             ▼                               │
+                          ┌──────────── [WIP] ────────────┐                  │
+                          │ worktree → install → agent    │                  │
+                          │ → commit → rebase → verify    │                  │
+                          └──┬──────────┬──────────────┬──┘                  │
+              verify ok,     │          │ needs_input, │ crash / stop /      │
+              guard ok       │          │ failed,      │ usage limit         │
+                             ▼          │ verify red,  │ (interrupted,       │
+                      (merge pending)   │ guard hit,   │  attempt+1)         │
+        his folder      │       ▲       │ 2nd crash    └─────────────────────┤
+        blocks ff ──────┘       │       ▼                                    │
+                             ff ok   [Needs input] ── Amit answers in app ───┘
+                                │        (question in backlog.md)
+                                ▼
+                             [Done]  = squash commit on main, changelog line
+```
+
+Pause only affects the arrow out of Open: the item in WIP runs to one of its exits.
+
+## 7. Minimal persisted state
+The repo stays the source of truth for content. Baton stores only what git and the md files cannot tell it.
+
+Location: `~/Library/Application Support/Baton/`. Format: JSON with `schemaVersion`, written atomically (temp file + rename).
+
+1. `config.json`: projects root, per project `{enabled, model, maxTurns, allowedTools, envFilesToCopy}`, limit thresholds, max parallel projects, resolved tool paths, tested CLI version.
+2. `projects/<project>.json`: `mode` (`stopped | running | pausing | waitingLimit | blocked`), and `current` = `{itemId, runId, sessionId, phase, attempt, branch, worktree, baseSha, pid, pidStartedAt, startedAt}` or null; `mergePending` = `{itemId, commit}` or null.
+3. `usage.json`: `{fiveHour: {pct, resetsAt}, sevenDay: {pct, resetsAt}, asOf, source}`.
+4. `runs/...`: the per-run folders from section 5.
+
+Not stored: card text, order, questions, answers, done history (they live in `backlog.md` and `changelog.md` on `main`). Existing `baton/*` branches and worktrees are read from git on launch.
+
+## 8. v0.2 build order
+1. Spike (half a day, decides sections 1 and 4): one real `claude -p` run with the flags above. Confirm `structured_output` with `stream-json`, see whether `rate_limit_event` appears, try `claude -p "/usage"`.
+2. Run one item by hand-picked ID: worktree, install, agent, events to `events.ndjson`, verdict parsing. No merge yet.
+3. Runner verify + squash + rebase + publish, with the repo lock and both publish cases. Test with a dirty folder on `main`.
+4. Bookkeeping edits (backlog, changelog, concept header) inside the squash commit; safety-net guard.
+5. Project loop: Start, Pause, top-of-Open selection, Needs input commits, answer flow.
+6. State file, launch recovery, timeouts, stall watchdog, `caffeinate`.
+7. Usage: stream parsing, global hold/resume policy, the two bars with "as of"; then the optional status line tap.
+8. Run log view on the card; auto-push after each merge, with a "Push failed" state that pauses the project.
+9. Second project in parallel; max-parallel setting.
