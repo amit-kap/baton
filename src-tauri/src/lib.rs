@@ -189,6 +189,13 @@ fn runner_set_config(m: State<Arc<Manager>>, config: Config) {
     m.set_config(config)
 }
 
+/// Ask Claude Code's `/usage` now (no model call); off the main thread.
+#[tauri::command]
+async fn runner_refresh_usage(m: State<'_, Arc<Manager>>) -> Result<(), String> {
+    let m = m.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || m.poll_usage()).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     std::process::Command::new("open").arg(path).status().map(|_| ()).map_err(|e| e.to_string())
@@ -247,6 +254,7 @@ pub fn run() {
             runner_stop,
             runner_answer,
             runner_set_config,
+            runner_refresh_usage,
             open_path
         ])
         .run(tauri::generate_context!())

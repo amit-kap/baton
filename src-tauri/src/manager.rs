@@ -367,9 +367,9 @@ impl Manager {
     }
 
     /// Ask Claude Code for the plan's usage (`/usage` costs no model call).
-    pub fn poll_usage(&self) {
+    pub fn poll_usage(&self) -> Result<(), String> {
         if !self.config.lock().unwrap().agent_cmd.is_empty() {
-            return; // a stand-in agent: no Claude Code to ask
+            return Err("A stand-in agent is set; there is no Claude Code to ask".into());
         }
         let mut cmd = Command::new(self.claude_path());
         cmd.args(["-p", "/usage", "--output-format", "json", "--strict-mcp-config"])
@@ -381,11 +381,11 @@ impl Manager {
                 cmd.env_remove(k);
             }
         }
-        let Ok(out) = cmd.output() else { return };
+        let out = cmd.output().map_err(|e| format!("Could not run claude: {e}"))?;
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         let (five, week) = parse_usage_text(v["result"].as_str().unwrap_or(""));
         if five.is_none() && week.is_none() {
-            return;
+            return Err("Claude Code's /usage gave no numbers".into());
         }
         {
             let mut guard = self.usage.lock().unwrap();
@@ -405,13 +405,14 @@ impl Manager {
             write_json(&self.home.join("usage.json"), &*guard);
         }
         (self.notify)();
+        Ok(())
     }
 
     /// Poll usage now and every 10 minutes.
     pub fn start_usage_poller(self: &Arc<Self>) {
         let me = self.clone();
         std::thread::spawn(move || loop {
-            me.poll_usage();
+            let _ = me.poll_usage();
             std::thread::sleep(Duration::from_secs(10 * 60));
         });
     }

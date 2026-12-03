@@ -36,7 +36,7 @@ const DOT: Record<ProjectState["mode"], StatusDotState> = {
 
 export function ProjectList({ projects, selected, onSelect, states, footer }: Props) {
   return (
-    <Sidebar collapsible="none" className="h-full w-64 shrink-0 border-r border-border">
+    <Sidebar collapsible="none" className="h-full w-full">
       <div data-tauri-drag-region className="h-12 shrink-0" />
       <SidebarContent>
         <SidebarGroup className="p-2 pt-0">
@@ -56,7 +56,8 @@ export function ProjectList({ projects, selected, onSelect, states, footer }: Pr
                     </span>
                   </span>
                   {meta(p) && <span className="truncate text-xs font-normal text-muted-foreground">{meta(p)}</span>}
-                  {p.next && <span className="line-clamp-2 text-xs font-normal text-muted-foreground">{p.next}</span>}
+                  {/* a <p>, not a <span>: the menu button truncates its last span to one line */}
+                  {p.next && <p className="line-clamp-2 text-xs font-normal text-muted-foreground">{p.next}</p>}
                 </SidebarMenuButton>
               </SidebarMenuItem>
             ))}

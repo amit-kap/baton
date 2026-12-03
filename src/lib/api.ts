@@ -82,5 +82,6 @@ export const runnerPause = (dir: string) => invoke<void>("runner_pause", { dir }
 export const runnerStop = (dir: string) => invoke<void>("runner_stop", { dir });
 export const runnerAnswer = (dir: string, id: string, answer: string) => invoke<void>("runner_answer", { dir, id, answer });
 export const runnerSetConfig = (config: Config) => invoke<void>("runner_set_config", { config });
+export const runnerRefreshUsage = () => invoke<void>("runner_refresh_usage");
 export const openPath = (path: string) => invoke<void>("open_path", { path });
 export const onRunnerChanged = (fn: () => void): Promise<UnlistenFn> => listen("runner-changed", () => fn());

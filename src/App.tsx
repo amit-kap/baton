@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { SidebarProvider } from "@amit-kap/glaze/components/sidebar";
 import { Toaster } from "@amit-kap/glaze/components/toast";
 import { Spinner } from "@amit-kap/glaze/components/spinner";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@amit-kap/glaze/components/resizable";
 import { Board } from "./components/Board";
 import { ProjectList } from "./components/ProjectList";
 import { RunControls } from "./components/RunControls";
@@ -12,11 +13,22 @@ import { toast } from "@amit-kap/glaze/components/toast";
 import { useBoard } from "./lib/useBoard";
 
 const STORAGE_KEY = "baton.project";
+const LAYOUT_KEY = "baton.layout";
+
+/** The sidebar width Amit last dragged to, if any. */
+function savedLayout() {
+  try {
+    return JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "null") ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export default function App() {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dir, setDir] = useState<string | null>(null);
+  const [initialLayout] = useState(savedLayout);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -66,17 +78,28 @@ export default function App() {
   return (
     <Toaster>
       <SidebarProvider className="h-full min-h-0">
-        <div className="flex h-full w-full bg-background text-foreground">
+        <ResizablePanelGroup
+          orientation="horizontal"
+          defaultLayout={initialLayout}
+          onLayoutChanged={(l) => localStorage.setItem(LAYOUT_KEY, JSON.stringify(l))}
+          className="bg-background text-foreground"
+        >
           {projects && projects.length > 0 && (
-            <ProjectList
-              projects={projects}
-              selected={dir}
-              onSelect={choose}
-              states={states}
-              footer={snap && <UsagePanel usage={snap.usage} config={snap.config} />}
-            />
+            <>
+              <ResizablePanel id="sidebar" defaultSize="256px" minSize="200px" maxSize="480px">
+                <ProjectList
+                  projects={projects}
+                  selected={dir}
+                  onSelect={choose}
+                  states={states}
+                  footer={snap && <UsagePanel usage={snap.usage} config={snap.config} />}
+                />
+              </ResizablePanel>
+              <ResizableHandle />
+            </>
           )}
-          <main className="flex min-w-0 flex-1 flex-col">
+          <ResizablePanel id="board" minSize="480px">
+          <main className="flex h-full min-w-0 flex-col">
             <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-4 px-4">
               {current && <h1 className="pointer-events-none shrink-0 text-sm font-medium">{current.name}</h1>}
               {dir && (
@@ -105,7 +128,8 @@ export default function App() {
               />
             )}
           </main>
-        </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </SidebarProvider>
     </Toaster>
   );
