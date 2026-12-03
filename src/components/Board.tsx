@@ -552,7 +552,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
           }
         }}
       >
-        <ColumnHeader id={column} title={title} count={count} show={column === "open" && !!suggest}>
+        <ColumnHeader id={column} title={title} count={count} show={column === "inbox" || (column === "open" && !!suggest)}>
           {column === "inbox" && (
             <Button variant="ghost" size="icon-sm" aria-label="Add to Inbox" onClick={() => setDialog({ kind: "new" })}>
               <Plus />
