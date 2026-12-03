@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "@amit-kap/glaze/components/toast";
 import { onBoardChanged, readBoard, watchProject, writeBacklog } from "./api";
+import { errorToast } from "./notify";
 
 export interface BoardState {
   backlog: string | null;
@@ -65,7 +65,7 @@ export function useBoard(dir: string | null) {
         try {
           next = edit(base);
         } catch {
-          toast.add({ title: "The card changed on disk", description: "Reloaded; try again." });
+          errorToast("The card changed on disk", "Reloaded; try again.");
           await load();
           return false;
         }
@@ -77,10 +77,10 @@ export function useBoard(dir: string | null) {
           return true;
         } catch (e) {
           const conflict = String(e).includes("conflict");
-          toast.add({
-            title: conflict ? "backlog.md changed on disk" : "Could not save backlog.md",
-            description: conflict ? "Reloaded; try again." : String(e),
-          });
+          errorToast(
+            conflict ? "backlog.md changed on disk" : "Could not save backlog.md",
+            conflict ? "Reloaded; try again." : e,
+          );
           await load();
           return false;
         }

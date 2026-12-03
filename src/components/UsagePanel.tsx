@@ -3,9 +3,9 @@ import { NativeSelect, NativeSelectOption } from "@amit-kap/glaze/components/nat
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
-import { toast } from "@amit-kap/glaze/components/toast";
 import { cn } from "@amit-kap/glaze/lib/utils";
 import { runnerRefreshUsage, runnerSetConfig, type Config, type Usage, type Window } from "../lib/api";
+import { errorToast } from "../lib/notify";
 
 const time = (unix: number) => new Date(unix * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -34,7 +34,7 @@ export function UsagePanel({ usage, config }: { usage: Usage; config: Config }) 
     try {
       await runnerRefreshUsage();
     } catch (e) {
-      toast.add({ title: "Could not refresh usage", description: String(e) });
+      errorToast("Could not refresh usage", e);
     } finally {
       setBusy(false);
     }

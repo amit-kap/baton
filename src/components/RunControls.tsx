@@ -1,7 +1,7 @@
 import { Pause, Play, Square } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
-import { toast } from "@amit-kap/glaze/components/toast";
 import { runnerPause, runnerStart, runnerStop, type ProjectState } from "../lib/api";
+import { errorToast } from "../lib/notify";
 
 export const MODE_LABEL: Record<ProjectState["mode"], string> = {
   stopped: "Paused",
@@ -33,7 +33,7 @@ export function RunControls({ dir, state }: { dir: string; state: ProjectState |
   const mode = state?.mode ?? "stopped";
   const active = mode !== "stopped" && mode !== "blocked";
   const call = (f: () => Promise<unknown>) =>
-    f().catch((e) => toast.add({ title: "Could not start", description: String(e) }));
+    f().catch((e) => errorToast("Could not start", e));
 
   let line = state?.message ?? "";
   if (state?.current) {

@@ -9,8 +9,8 @@ import { RunControls } from "./components/RunControls";
 import { UsagePanel } from "./components/UsagePanel";
 import { listProjects, onBoardChanged, projectsRoot, runnerAnswer, runnerStop, type Project, type ProjectState } from "./lib/api";
 import { useRunner } from "./lib/useRunner";
-import { toast } from "@amit-kap/glaze/components/toast";
 import { useBoard } from "./lib/useBoard";
+import { errorToast } from "./lib/notify";
 
 const STORAGE_KEY = "baton.project";
 const LAYOUT_KEY = "baton.layout";
@@ -70,7 +70,7 @@ export default function App() {
     try {
       await runnerAnswer(dir, id, text);
     } catch (e) {
-      toast.add({ title: "Could not send the answer", description: String(e) });
+      errorToast("Could not send the answer", e);
       throw e;
     }
   };
@@ -124,7 +124,7 @@ export default function App() {
                 changelog={board.changelog}
                 apply={board.apply}
                 dir={dir ?? ""}
-                onStopNow={() => dir && runnerStop(dir).catch((e) => toast.add({ title: "Could not stop", description: String(e) }))}
+                onStopNow={() => dir && runnerStop(dir).catch((e) => errorToast("Could not stop", e))}
                 liveId={runState?.current?.itemId ?? null}
                 onAnswer={answer}
               />

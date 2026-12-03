@@ -49,6 +49,7 @@ import { openPath, triage } from "../lib/api";
 import { CardView } from "./CardView";
 import type { MenuEntry } from "./CardMenu";
 import { TriageProposal } from "./TriageProposal";
+import { errorToast } from "../lib/notify";
 
 interface Props {
   backlog: string;
@@ -247,7 +248,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
       setTriages((t) => ({ ...t, [card.raw]: { status: "proposal", spot, result } }));
     } catch (e) {
       clearTriage(card);
-      toast.add({ title: "Could not triage", description: String(e) });
+      errorToast("Could not triage", e);
     }
   };
 
@@ -292,7 +293,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                 return cur;
               }
               return before;
-            }).then(() => changed && toast.add({ title: "Could not undo: the file changed" }));
+            }).then(() => changed && errorToast("Could not undo: the file changed"));
           },
         },
       });
@@ -319,7 +320,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
       if (!card.id) return [];
       return [
         ...(onStopNow ? [{ label: "Stop now", icon: OctagonX, onSelect: onStopNow } satisfies MenuEntry] : []),
-        { label: "Open worktree folder", icon: FolderOpen, onSelect: () => openPath(worktree(card)).catch((e) => toast.add({ title: "Could not open the folder", description: String(e) })) },
+        { label: "Open worktree folder", icon: FolderOpen, onSelect: () => openPath(worktree(card)).catch((e) => errorToast("Could not open the folder", e)) },
       ];
     }
     const triageEntry: MenuEntry = {
