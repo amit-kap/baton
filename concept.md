@@ -5,7 +5,7 @@ kind: tool
 version: build 11
 open: 0
 track: personal
-platform: macOS
+platform: macos
 interest: Run my develop projects from one app instead of opening a Claude Code session each time
 next: "Amit: add a `Verify:` line to one project's AGENTS.md, then press Start in Baton"
 repo: https://github.com/amit-kap/baton
