@@ -1,5 +1,5 @@
 # Baton: backlog
-What is left to do. This is a tool (develop.md section 9): a finished item is simply removed; git history is the record.
+What is left to do. This is a tool (develop.md section 9): a finished item leaves the backlog and gets one line in `changelog.md`.
 
 Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** usage and several projects.
 

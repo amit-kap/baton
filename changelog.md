@@ -1,0 +1,43 @@
+# Baton: changelog
+
+Finished work, newest first, one line each: the title and the commit. Baton and agents add a line when an item is done; nobody reads this file whole.
+
+Earlier entries were filled in from git history on 2026-12-03.
+
+## 2026-12-03
+
+- **A4** The Inbox column's + button is now always visible instead of appearing only on hover. b017cb3
+- **A3** Triage button in the item modal now works with unsaved edits: it saves them, then triages. ab1ea24
+- **A2** Inbox + button now opens a new-item modal instead of an inline textarea. 9b0f228
+- **A1** Sort the projects sidebar A-Z, by last updated, open items, or status. 9b67ba6
+- The agent may run every program in the project's Verify command (cargo was denied, so Baton's own items all stopped). ccf3610
+- Board edits reach the runner: on main, Start and each landing first commit backlog.md alone; the board says when the folder is on another branch. 9047081
+- A1-A3: sort sidebar, new inbox item modal, triage from the item modal. d07b7c2
+- Done cards are grey whatever the changelog format. 4a5afaa
+- A backlog item added by hand gets its created time when Baton first sees it. 6a2ee11
+- Cards show when they were created: from git history, or recorded by Baton when added or triaged. 2950ce7
+- Card editor modal (edit, read-only, triage proposal); model and effort per card, Suggest models, runner passes them. da4066e
+- Triage runs on Haiku. c637473
+- Changelog line: title plus the work commit's hash (bookkeeping is its own commit); no placeholder words; escape code-fence marks in bodies. 582e333
+- **B3** Cards show a title; opening one edits title and body separately; triage writes both; changelog uses the title. 20bbb18
+- Alert toasts get a Copy button. 391eb62
+- AGENTS.md: Verify line for Baton. 67a263b
+- Backlog B3: card title and body. de43dfa
+- README: steps, not versions. e0b33d1
+- Drop v0.x labels: a tool has no version, only steps and the build number. 97261a2
+- Card menu: right-click opens the button's menu (Base UI ContextMenu swallowed presses in WebKit); stack triage fields. 6afecb2
+- Board: triage on drop, card menu, delete with Undo, drop rules; changelog titles on Done. 7a7771f
+- Resizable sidebar; refresh usage on demand. 102ec27
+- UI: Linear-style board (status icons, soft columns, flat cards, quieter sidebar). e447020
+- backlog: tidy empty Open items. 33f3c89
+- **R1** spike with the real agent; usage from unifiedWindows and /usage. 3105b50
+- R3 + U1: Start/Pause loop, Needs input answers, state and recovery, usage and hold. bf0a37b
+- **R2** runner core, one item end to end. 3fee17f
+- **B2** project list sidebar with concept header fields. deae1d9
+- concept: version build 7. f6062dd
+- B1 done: Run section, B1 removed, concept next/open. 3b8f7d7
+- **B1** the board UI. cf3a0d1
+- **B1** Tauri scaffold, backlog parser and native file commands. d45de06
+- concept: repo link. f53dda8
+- concept: next. d530235
+- Baton: concept, README, backlog and runner design. d92e3f4
