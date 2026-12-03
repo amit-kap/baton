@@ -400,7 +400,7 @@ impl Manager {
         let cfg = self.config.lock().unwrap().clone();
         let agent_cmd = if cfg.agent_cmd.is_empty() {
             let (model, effort) = self.model_for(project, id);
-            runner::claude_cmd(&self.claude_path(), &model, &effort)
+            runner::claude_cmd(&self.claude_path(), &model, &effort, runner::verify_command(Path::new(project)).as_deref())
         } else {
             cfg.agent_cmd
         };

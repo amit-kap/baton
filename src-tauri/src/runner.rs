@@ -40,8 +40,10 @@ pub const VERDICT_SCHEMA: &str = r#"{"type":"object","properties":{"status":{"ty
 
 /// The real agent: Claude Code headless (docs/runner-design.md, section 1).
 /// `model` and `effort` are the item's own setting (defaults when none is stored).
-pub fn claude_cmd(claude: &str, model: &str, effort: &str) -> String {
-    let args = [
+/// `verify` is the project's Verify command: the agent may run every program in it.
+pub fn claude_cmd(claude: &str, model: &str, effort: &str, verify: Option<&str>) -> String {
+    let extra = verify.map(verify_tools).unwrap_or_default();
+    let head = [
         claude,
         "-p",
         "Implement the backlog item given on stdin. Follow AGENTS.md.",
@@ -60,6 +62,8 @@ pub fn claude_cmd(claude: &str, model: &str, effort: &str) -> String {
         "Bash(npm *)",
         "Bash(npx *)",
         "Bash(node *)",
+    ];
+    let tail = [
         "--disallowedTools",
         "Bash(git push *)",
         "Bash(git worktree *)",
@@ -74,7 +78,33 @@ pub fn claude_cmd(claude: &str, model: &str, effort: &str) -> String {
         "--effort",
         effort,
     ];
-    args.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ")
+    head.iter()
+        .copied()
+        .chain(extra.iter().map(String::as_str))
+        .chain(tail.iter().copied())
+        .map(shell_quote)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Allow rules for each program the Verify command runs, so the agent can
+/// check its work: `npm test && cargo test` gives `Bash(npm *)`, `Bash(cargo *)`
+/// and their bare forms. git is never added: its limits stay as they are.
+pub fn verify_tools(verify: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in verify.split(|c| c == '&' || c == '|' || c == ';' || c == '\n') {
+        let Some(prog) = part.split_whitespace().find(|w| !w.contains('=')) else { continue };
+        let prog = prog.trim_start_matches('(');
+        if prog.is_empty() || prog == "git" || !prog.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) {
+            continue;
+        }
+        for rule in [format!("Bash({prog} *)"), format!("Bash({prog})")] {
+            if !out.contains(&rule) {
+                out.push(rule);
+            }
+        }
+    }
+    out
 }
 
 pub fn shell_quote(s: &str) -> String {

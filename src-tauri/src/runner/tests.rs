@@ -229,7 +229,7 @@ fn reads_the_verify_line() {
 #[ignore]
 fn real_agent_lands_a_card() {
     let claude = format!("{}/.local/bin/claude", std::env::var("HOME").unwrap());
-    let mut f = fixture(Some("test \"$(cat hello.txt)\" = hi"), claude_cmd(&claude, "sonnet", "medium"));
+    let mut f = fixture(Some("test \"$(cat hello.txt)\" = hi"), claude_cmd(&claude, "sonnet", "medium", None));
     f.settings.path_env = login_path();
     f.settings.stall_timeout = Duration::from_secs(300);
     f.settings.agent_timeout = Duration::from_secs(600);
@@ -260,9 +260,19 @@ fn main_moving_during_verify_redoes_bookkeeping_once() {
 
 #[test]
 fn claude_cmd_carries_the_items_model_and_effort() {
-    let cmd = claude_cmd("claude", "opus", "high");
+    let cmd = claude_cmd("claude", "opus", "high", None);
     assert!(cmd.contains(" --model opus --effort high"), "{cmd}");
-    assert!(claude_cmd("claude", "sonnet", "medium").contains(" --model sonnet --effort medium"));
+    assert!(claude_cmd("claude", "sonnet", "medium", None).contains(" --model sonnet --effort medium"));
+}
+
+#[test]
+fn the_agent_may_run_every_program_in_verify() {
+    let v = "npm test && npm run build && cargo test --manifest-path src-tauri/Cargo.toml";
+    assert_eq!(verify_tools(v), ["Bash(npm *)", "Bash(npm)", "Bash(cargo *)", "Bash(cargo)"]);
+    assert_eq!(verify_tools("CI=1 make check; git diff --quiet | cat"), ["Bash(make *)", "Bash(make)", "Bash(cat *)", "Bash(cat)"]);
+    let cmd = claude_cmd("claude", "sonnet", "medium", Some(v));
+    let allowed = cmd.split(" --allowedTools ").nth(1).unwrap().split(" --disallowedTools ").next().unwrap();
+    assert!(allowed.contains("'Bash(cargo *)'"), "{cmd}");
 }
 
 #[test]
