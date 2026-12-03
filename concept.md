@@ -7,7 +7,7 @@ open: 6
 track: personal
 platform: macOS
 interest: Run my develop projects from one app instead of opening a Claude Code session each time
-next: B1 v0.1, the board for one project (build in Claude Code on the Mac; prompt in README)
+next: B1 v0.1, the board for one project (build in Claude Code on the Mac)
 repo:
 source: Amit, 2026-12-03 (from the Projects develop flow)
 updated: 2026-12-03
