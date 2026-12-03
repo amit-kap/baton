@@ -1,0 +1,221 @@
+//! End-to-end runner tests on throwaway repos with a fake agent.
+//! Each test builds: <tmp>/projects/demo (the user's folder, on main),
+//! <tmp>/origin.git (a bare remote), and runs one item.
+
+use super::*;
+use std::path::PathBuf;
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    project: PathBuf,
+    origin: PathBuf,
+    settings: Settings,
+}
+
+const BACKLOG: &str = "# Demo: backlog\n\n## Inbox\n\n## Open items\n\n### Work\n\n- [ ] **D1** `feat` Write hello.txt.\n- [ ] **D2** `bug` Second item.\n\n## Parked\n\n- later\n";
+const CHANGELOG: &str = "# Changelog\n\n- **D0** `feat` First thing.\n";
+const CONCEPT: &str = "---\nname: Demo\nstatus: develop\nopen: 2\nupdated: 2026-01-01\n---\n\n# Demo\n";
+
+fn sh(dir: &Path, cmd: &str) {
+    let st = Command::new("/bin/sh").args(["-c", cmd]).current_dir(dir).status().unwrap();
+    assert!(st.success(), "{cmd}");
+}
+
+fn verdict_line(status: &str, summary: &str, question: &str) -> String {
+    let v = serde_json::json!({"type":"result","subtype":"success","is_error":false,
+        "structured_output":{"status":status,"summary":summary,"question":question,"options":[]}});
+    v.to_string()
+}
+
+/// `body` runs in the worktree before the agent prints `last`.
+fn agent(body: &str, last: &str) -> String {
+    format!("cat > /dev/null; {body}; printf '%s\\n' {}", shell_quote(last))
+}
+
+fn fixture(verify: Option<&str>, agent_cmd: String) -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("projects").join("demo");
+    let origin = tmp.path().join("origin.git");
+    fs::create_dir_all(&project).unwrap();
+    sh(tmp.path(), &format!("git init -q --bare -b main {}", origin.display()));
+    sh(&project, "git init -q -b main && git config user.name Tester && git config user.email t@example.com");
+    let agents = match verify {
+        Some(v) => format!("# Demo\n\nVerify: `{v}`\n"),
+        None => "# Demo\n".into(),
+    };
+    fs::write(project.join("AGENTS.md"), agents).unwrap();
+    fs::write(project.join("backlog.md"), BACKLOG).unwrap();
+    fs::write(project.join("changelog.md"), CHANGELOG).unwrap();
+    fs::write(project.join("concept.md"), CONCEPT).unwrap();
+    sh(&project, &format!("git add -A && git commit -qm init && git remote add origin {} && git push -q origin main", origin.display()));
+    let settings = Settings {
+        home: tmp.path().join("home"),
+        agent_cmd,
+        path_env: std::env::var("PATH").unwrap(),
+        verify_timeout: Duration::from_secs(30),
+        install_timeout: Duration::from_secs(30),
+        stall_timeout: Duration::from_secs(10),
+        agent_timeout: Duration::from_secs(30),
+    };
+    Fixture { _tmp: tmp, project, origin, settings }
+}
+
+fn run(f: &Fixture, id: &str) -> Result<Outcome, String> {
+    let mut phases = Vec::new();
+    let mut progress = |p: &str, _: &str| phases.push(p.to_string());
+    let mut usage = |_: &serde_json::Value| {};
+    let stop = || false;
+    let mut r = ItemRun { settings: &f.settings, project: &f.project, id, attempt: 1, stop: &stop, progress: &mut progress, usage: &mut usage };
+    run_item(&mut r)
+}
+
+fn main_file(f: &Fixture, name: &str) -> String {
+    let out = Command::new("git").arg("-C").arg(&f.project).args(["show", &format!("main:{name}")]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn done_merges_one_commit_with_bookkeeping_and_pushes() {
+    let f = fixture(Some("test -f hello.txt"), agent("echo hi > hello.txt", &verdict_line("done", "Added hello.txt.", "")));
+    let out = run(&f, "D1").unwrap();
+    let Outcome::Done { pushed, push_error, .. } = out else { panic!("{out:?}") };
+    assert!(pushed, "{push_error:?}");
+    // The user's folder was fast-forwarded: the file is there.
+    assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "hi\n");
+    let subject = git(&f.project, &["log", "-1", "--format=%s%n%b"]).unwrap();
+    assert!(subject.starts_with("D1: Added hello.txt."), "{subject}");
+    assert!(subject.contains("Baton-Item: D1"));
+    assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "2");
+    let backlog = main_file(&f, "backlog.md");
+    assert!(!backlog.contains("**D1**"));
+    assert_eq!(backlog, BACKLOG.replace("- [ ] **D1** `feat` Write hello.txt.\n", ""));
+    assert!(main_file(&f, "changelog.md").contains("- **D1** `feat` Added hello.txt.\n- **D0**"));
+    assert!(main_file(&f, "concept.md").contains("open: 1\n"));
+    assert!(landed(&f.project, "D1"));
+    // Pushed, and cleaned up.
+    let remote = git(&f.origin, &["rev-parse", "main"]).unwrap();
+    assert_eq!(remote, git(&f.project, &["rev-parse", "main"]).unwrap());
+    assert!(!branch_exists(&f.project, "baton/d1"));
+    assert!(!worktree_root(&f.project).join("d1").exists());
+}
+
+#[test]
+fn needs_input_parks_the_branch_and_asks_in_the_backlog() {
+    let f = fixture(Some("true"), agent("echo draft > draft.txt", &verdict_line("needs_input", "", "Which colour?")));
+    let out = run(&f, "D2").unwrap();
+    assert_eq!(out, Outcome::NeedsInput { question: "Which colour?".into() });
+    let backlog = main_file(&f, "backlog.md");
+    assert!(backlog.contains("## Needs input\n\n- [ ] **D2** `bug` Second item.\n  - Question: Which colour?\n\n## Parked"), "{backlog}");
+    assert!(branch_exists(&f.project, "baton/d2"));
+    assert!(git(&f.project, &["show", "baton/d2:draft.txt"]).is_ok(), "WIP kept on the branch");
+    assert!(!worktree_root(&f.project).join("d2").exists());
+    // The user's folder follows main.
+    assert_eq!(fs::read_to_string(f.project.join("backlog.md")).unwrap(), backlog);
+}
+
+#[test]
+fn red_verify_goes_to_needs_input() {
+    let f = fixture(Some("echo nope && false"), agent("echo hi > hello.txt", &verdict_line("done", "x", "")));
+    let out = run(&f, "D1").unwrap();
+    let Outcome::NeedsInput { question } = out else { panic!("{out:?}") };
+    assert!(question.starts_with("Verify failed"), "{question}");
+    assert!(question.contains("nope"));
+    assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "2", "only the backlog commit");
+}
+
+#[test]
+fn touching_the_checks_is_not_merged() {
+    let f = fixture(Some("true"), agent("echo more >> AGENTS.md", &verdict_line("done", "x", "")));
+    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    assert!(question.contains("touches the checks: AGENTS.md"), "{question}");
+}
+
+#[test]
+fn no_verify_line_refuses_to_start() {
+    let f = fixture(None, agent("true", &verdict_line("done", "x", "")));
+    assert!(run(&f, "D1").unwrap_err().contains("Verify"));
+}
+
+#[test]
+fn a_dirty_folder_blocks_the_merge_until_it_is_clean() {
+    let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "Added.", "")));
+    fs::write(f.project.join("hello.txt"), "mine\n").unwrap(); // untracked, in the way
+    let out = run(&f, "D1").unwrap();
+    assert!(matches!(out, Outcome::Blocked { .. }), "{out:?}");
+    assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "mine\n", "never overwritten");
+    fs::remove_file(f.project.join("hello.txt")).unwrap();
+    let out = retry_blocked(&f.project, "D1").unwrap();
+    assert!(matches!(out, Outcome::Done { pushed: true, .. }), "{out:?}");
+    assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "hi\n");
+}
+
+#[test]
+fn folder_on_another_branch_gets_main_by_ref_only() {
+    let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "Added.", "")));
+    sh(&f.project, "git switch -q -c mine");
+    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Done { .. }));
+    assert!(!f.project.join("hello.txt").exists(), "folder untouched");
+    assert!(git(&f.project, &["show", "main:hello.txt"]).is_ok());
+}
+
+#[test]
+fn origin_ahead_is_pulled_first() {
+    let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "Added.", "")));
+    // Someone pushes from elsewhere.
+    let other = f._tmp.path().join("other");
+    sh(f._tmp.path(), &format!("git clone -q {} other", f.origin.display()));
+    sh(&other, "git config user.name O && git config user.email o@e && echo x > other.txt && git add -A && git commit -qm other && git push -q origin main");
+    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Done { pushed: true, .. }));
+    assert!(f.project.join("other.txt").exists());
+    assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "3");
+}
+
+#[test]
+fn usage_limit_requeues_instead_of_asking() {
+    let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1800000000}}"#;
+    let f = fixture(Some("true"), format!("cat >/dev/null; printf '%s\\n' {}; exit 1", shell_quote(line)));
+    let out = run(&f, "D1").unwrap();
+    assert_eq!(out, Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: Some(1800000000) });
+    assert!(main_file(&f, "backlog.md").contains("**D1**"));
+}
+
+#[test]
+fn a_crash_is_retried_once_then_asks() {
+    let f = fixture(Some("true"), "cat >/dev/null; exit 3".into());
+    let out = run(&f, "D1").unwrap();
+    assert!(matches!(out, Outcome::Interrupted { limited: false, .. }), "{out:?}");
+    let mut progress = |_: &str, _: &str| {};
+    let mut usage = |_: &serde_json::Value| {};
+    let stop = || false;
+    let mut r = ItemRun { settings: &f.settings, project: &f.project, id: "D1", attempt: 2, stop: &stop, progress: &mut progress, usage: &mut usage };
+    let Outcome::NeedsInput { question } = run_item(&mut r).unwrap() else { panic!() };
+    assert!(question.contains("failed twice"), "{question}");
+}
+
+#[test]
+fn a_stall_is_killed() {
+    let mut f = fixture(Some("true"), "cat >/dev/null; sleep 30".into());
+    f.settings.stall_timeout = Duration::from_secs(1);
+    let start = Instant::now();
+    let out = run(&f, "D1").unwrap();
+    assert!(matches!(out, Outcome::Interrupted { .. }), "{out:?}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn guard_rules() {
+    let c = |s: &str, p: &str| vec![(s.to_string(), p.to_string())];
+    assert!(guard(&c("M", "src/app.ts"), "").is_none());
+    assert!(guard(&c("D", "src/app.test.ts"), "").is_some());
+    assert!(guard(&c("M", "tsconfig.json"), "").is_some());
+    let pkg = " {\n   \"name\": \"x\",\n   \"scripts\": {\n-    \"test\": \"vitest\"\n+    \"test\": \"true\"\n   },\n";
+    assert!(guard(&c("M", "package.json"), pkg).is_some());
+    let deps = " {\n   \"scripts\": {\n     \"test\": \"vitest\"\n   },\n   \"dependencies\": {\n+    \"zod\": \"4\"\n";
+    assert!(guard(&c("M", "package.json"), deps).is_none());
+}
+
+#[test]
+fn reads_the_verify_line() {
+    let f = fixture(Some("pnpm verify"), "true".into());
+    assert_eq!(verify_command(&f.project).as_deref(), Some("pnpm verify"));
+}

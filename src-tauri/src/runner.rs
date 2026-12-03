@@ -1,0 +1,920 @@
+//! The agent runner: one backlog item, end to end.
+//!
+//! worktree → install → agent → verdict → commit → squash → rebase →
+//! bookkeeping → guard → verify → publish to `main` → push → clean up.
+//!
+//! The agent only edits files. Everything else happens here, and the
+//! runner's own verify on the exact commit that lands is the truth
+//! (docs/runner-design.md, sections 1–3).
+
+use crate::bookkeeping;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+// ---------- settings ----------
+
+/// What the runner needs from outside: where things live and how to run the agent.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// `~/Library/Application Support/Baton` (or `BATON_HOME`).
+    pub home: PathBuf,
+    /// Shell command for the agent, run in the item worktree with the prompt on stdin.
+    pub agent_cmd: String,
+    /// PATH for every child (a GUI app does not inherit the shell's).
+    pub path_env: String,
+    pub verify_timeout: Duration,
+    pub install_timeout: Duration,
+    /// No output from the agent for this long counts as a stall.
+    pub stall_timeout: Duration,
+    pub agent_timeout: Duration,
+}
+
+pub const VERDICT_SCHEMA: &str = r#"{"type":"object","properties":{"status":{"type":"string","enum":["done","needs_input","failed"]},"summary":{"type":"string"},"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}},"decisions":{"type":"integer"}},"required":["status","summary","question"]}"#;
+
+/// The real agent: Claude Code headless (docs/runner-design.md, section 1).
+pub fn claude_cmd(claude: &str) -> String {
+    let args = [
+        claude,
+        "-p",
+        "Implement the backlog item given on stdin. Follow AGENTS.md.",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--json-schema",
+        VERDICT_SCHEMA,
+        "--permission-mode",
+        "acceptEdits",
+        "--permission-prompts",
+        "none",
+        "--allowedTools",
+        "Bash(pnpm *)",
+        "Bash(npm *)",
+        "Bash(npx *)",
+        "Bash(node *)",
+        "--disallowedTools",
+        "Bash(git push *)",
+        "Bash(git worktree *)",
+        "Bash(git checkout *)",
+        "Bash(git switch *)",
+        "Bash(git commit *)",
+        "--strict-mcp-config",
+        "--max-turns",
+        "150",
+    ];
+    args.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ")
+}
+
+pub fn shell_quote(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@".contains(c)) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The user's login-shell PATH, read once.
+pub fn login_path() -> String {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        Command::new(shell)
+            .args(["-ilc", "printf %s \"$PATH\""])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|p| p.lines().last().unwrap_or("").to_string())
+            .filter(|p| p.contains('/'))
+            .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+    })
+    .clone()
+}
+
+// ---------- process helpers ----------
+
+fn base_command(path_env: &str, program: &str) -> Command {
+    let mut c = Command::new(program);
+    c.env("PATH", path_env);
+    // Runs stay on the plan login, never an API key, and never look like a
+    // nested session of whoever started Baton.
+    for (k, _) in std::env::vars() {
+        if k.starts_with("ANTHROPIC_") || k.starts_with("CLAUDE") {
+            c.env_remove(k);
+        }
+    }
+    c
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+        .env("GIT_EDITOR", "true")
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+    } else {
+        Err(format!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> bool {
+    git(dir, args).is_ok()
+}
+
+/// Run `cmd` through `sh -c` in `dir`, output appended to `log`, killed after `timeout`.
+fn sh_logged(s: &Settings, dir: &Path, cmd: &str, log: &Path, timeout: Duration) -> Result<(), String> {
+    let file = fs::OpenOptions::new().create(true).append(true).open(log).map_err(|e| e.to_string())?;
+    let mut child = base_command(&s.path_env, "/bin/sh")
+        .args(["-c", cmd])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(file.try_clone().map_err(|e| e.to_string())?)
+        .stderr(file)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("{cmd}: {e}"))?;
+    let start = Instant::now();
+    loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            return if st.success() { Ok(()) } else { Err(format!("`{cmd}` failed ({st})")) };
+        }
+        if start.elapsed() > timeout {
+            kill_group(&mut child);
+            return Err(format!("`{cmd}` timed out after {} min", timeout.as_secs() / 60));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn kill_group(child: &mut Child) {
+    let pid = child.id() as i32;
+    for sig in ["-INT", "-TERM"] {
+        let _ = Command::new("kill").args([sig, &format!("-{pid}")]).status();
+        for _ in 0..50 {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = Command::new("kill").args(["-KILL", &format!("-{pid}")]).status();
+    let _ = child.wait();
+}
+
+fn tail(path: &Path, lines: usize) -> String {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+fn today() -> String {
+    Command::new("date")
+        .arg("+%Y-%m-%d")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn new_run_id() -> String {
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    format!("{}-{}", ns.as_secs(), ns.subsec_nanos() % 100_000)
+}
+
+// ---------- project facts ----------
+
+/// The `Verify:` command from AGENTS.md on `main`, e.g. "Verify: `pnpm verify`".
+pub fn verify_command(project: &Path) -> Option<String> {
+    let agents = git(project, &["show", "main:AGENTS.md"]).ok()?;
+    agents.lines().find_map(|l| {
+        let rest = l.trim().trim_start_matches(['-', '*', ' ']).strip_prefix("Verify:")?;
+        let start = rest.find('`')? + 1;
+        let end = rest[start..].find('`')? + start;
+        Some(rest[start..end].to_string()).filter(|c| !c.trim().is_empty())
+    })
+}
+
+fn install_command(dir: &Path) -> Option<&'static str> {
+    if dir.join("pnpm-lock.yaml").exists() {
+        Some("pnpm install --frozen-lockfile --prefer-offline")
+    } else if dir.join("package-lock.json").exists() {
+        Some("npm ci --prefer-offline --no-audit --no-fund")
+    } else {
+        None
+    }
+}
+
+const LOCKFILES: [&str; 2] = ["pnpm-lock.yaml", "package-lock.json"];
+
+fn project_name(project: &Path) -> String {
+    project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+fn worktree_root(project: &Path) -> PathBuf {
+    let root = project.parent().unwrap_or(project);
+    root.join(".baton").join("worktrees").join(project_name(project))
+}
+
+fn has_origin(project: &Path) -> bool {
+    git(project, &["remote"]).map(|r| r.lines().any(|l| l == "origin")).unwrap_or(false)
+}
+
+// ---------- the repo lock ----------
+
+fn repo_mutex(project: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(Default::default);
+    map.lock().unwrap().entry(project.to_path_buf()).or_default().clone()
+}
+
+/// Covers "check main, publish". Also a lock file, for a second Baton.
+fn with_repo_lock<T>(project: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let m = repo_mutex(project);
+    let _guard = m.lock().unwrap();
+    let common = git(project, &["rev-parse", "--git-common-dir"])?;
+    let common = if Path::new(&common).is_absolute() { PathBuf::from(common) } else { project.join(common) };
+    let lock = common.join("baton.lock");
+    for _ in 0..300 {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(mut fh) => {
+                let _ = writeln!(fh, "{}", std::process::id());
+                let r = f();
+                let _ = fs::remove_file(&lock);
+                return r;
+            }
+            Err(_) => {
+                // A lock left by a dead process is stale.
+                let pid = fs::read_to_string(&lock).ok().and_then(|p| p.trim().parse::<i32>().ok());
+                let alive = pid.map(|p| Command::new("kill").args(["-0", &p.to_string()]).status().map(|s| s.success()).unwrap_or(false));
+                if alive == Some(false) {
+                    let _ = fs::remove_file(&lock);
+                    continue;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    Err("repo is locked by another Baton".into())
+}
+
+// ---------- publishing to main ----------
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub enum PublishError {
+    /// `main` moved since the commit was built; rebuild and retry.
+    Moved,
+    /// The user's folder has changes in the way of the fast-forward.
+    Blocked(String),
+    Other(String),
+}
+
+/// Move `main` from `old` to `commit` without touching the user's work:
+/// a fast-forward in their folder when it is on `main`, else a compare-and-swap.
+fn publish(project: &Path, old: &str, commit: &str) -> Result<(), PublishError> {
+    let main = git(project, &["rev-parse", "refs/heads/main"]).map_err(PublishError::Other)?;
+    if main != old {
+        return Err(PublishError::Moved);
+    }
+    let head = git(project, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+    if head == "refs/heads/main" {
+        git(project, &["merge", "--ff-only", "--quiet", commit]).map_err(PublishError::Blocked)?;
+    } else {
+        git(project, &["update-ref", "refs/heads/main", commit, old]).map_err(PublishError::Other)?;
+    }
+    Ok(())
+}
+
+/// Bring local `main` up to `origin/main` when that is a fast-forward.
+fn sync_from_origin(project: &Path) -> Result<(), String> {
+    if !has_origin(project) {
+        return Ok(());
+    }
+    git(project, &["fetch", "--quiet", "origin", "main"])?;
+    let main = git(project, &["rev-parse", "refs/heads/main"])?;
+    let remote = match git(project, &["rev-parse", "refs/remotes/origin/main"]) {
+        Ok(r) => r,
+        Err(_) => return Ok(()),
+    };
+    if main == remote || git_ok(project, &["merge-base", "--is-ancestor", &remote, &main]) {
+        return Ok(()); // up to date, or local is ahead (an earlier push failed)
+    }
+    if !git_ok(project, &["merge-base", "--is-ancestor", &main, &remote]) {
+        return Err("main and origin/main have split; settle it by hand".into());
+    }
+    with_repo_lock(project, || {
+        publish(project, &main, &remote).map_err(|e| match e {
+            PublishError::Blocked(m) => format!("your folder blocks pulling origin/main: {m}"),
+            PublishError::Moved => "main moved; try again".into(),
+            PublishError::Other(m) => m,
+        })
+    })
+}
+
+pub fn push(project: &Path) -> Result<bool, String> {
+    if !has_origin(project) {
+        return Ok(false);
+    }
+    git(project, &["push", "--quiet", "origin", "main"]).map(|_| true)
+}
+
+// ---------- the agent ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Verdict {
+    pub status: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct AgentResult {
+    pub verdict: Option<Verdict>,
+    /// Why there is no usable verdict.
+    pub problem: Option<String>,
+    /// A usage-limit rejection: requeue, don't ask.
+    pub limited: bool,
+    pub resets_at: Option<i64>,
+}
+
+/// Read one stream-json event line into what the runner cares about.
+pub fn read_event(line: &str, out: &mut AgentResult, usage: &mut dyn FnMut(&serde_json::Value)) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
+    match v["type"].as_str() {
+        Some("rate_limit_event") => {
+            usage(&v);
+            let info = if v["rate_limit_info"].is_object() { &v["rate_limit_info"] } else { &v };
+            if info["status"].as_str() == Some("rejected") {
+                out.limited = true;
+                out.resets_at = info["resetsAt"].as_i64().or(info["resets_at"].as_i64());
+            }
+        }
+        Some("result") => {
+            let subtype = v["subtype"].as_str().unwrap_or("");
+            let text = v["result"].as_str().unwrap_or("");
+            if text.contains("hit your session limit") || text.contains("hit your weekly limit") || text.contains("usage limit") {
+                out.limited = true;
+            }
+            if v["is_error"].as_bool() == Some(true) || subtype != "success" {
+                out.problem = Some(format!("run ended: {} {}", subtype, text.chars().take(300).collect::<String>()));
+                return;
+            }
+            match serde_json::from_value::<Verdict>(v["structured_output"].clone()) {
+                Ok(verdict) => out.verdict = Some(verdict),
+                Err(_) => out.problem = Some("run ended without a verdict".into()),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Run the agent in `dir` with `prompt` on stdin; events go to `events`.
+/// `stop` asks it to end (SIGINT → SIGTERM → SIGKILL on its process group).
+fn run_agent(
+    s: &Settings,
+    dir: &Path,
+    prompt: &str,
+    events: &Path,
+    stop: &dyn Fn() -> bool,
+    usage: &mut dyn FnMut(&serde_json::Value),
+) -> Result<AgentResult, String> {
+    let mut child = base_command(&s.path_env, "/bin/sh")
+        .args(["-c", &s.agent_cmd])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("agent: {e}"))?;
+    child.stdin.take().unwrap().write_all(prompt.as_bytes()).map_err(|e| e.to_string())?;
+
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let last_seen = Arc::new(Mutex::new(Instant::now()));
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    {
+        let last_seen = last_seen.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                *last_seen.lock().unwrap() = Instant::now();
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let err_path = events.with_file_name("agent-stderr.log");
+    std::thread::spawn(move || {
+        if let Ok(mut f) = fs::File::create(err_path) {
+            let _ = std::io::copy(&mut BufReader::new(stderr), &mut f);
+        }
+    });
+
+    let mut log = fs::File::create(events).map_err(|e| e.to_string())?;
+    let mut result = AgentResult::default();
+    let start = Instant::now();
+    loop {
+        while let Ok(line) = rx.try_recv() {
+            let _ = writeln!(log, "{line}");
+            read_event(&line, &mut result, usage);
+        }
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            // Drain what is left.
+            std::thread::sleep(Duration::from_millis(50));
+            while let Ok(line) = rx.try_recv() {
+                let _ = writeln!(log, "{line}");
+                read_event(&line, &mut result, usage);
+            }
+            if !st.success() && result.problem.is_none() && !result.limited {
+                result.problem = Some(format!("agent exited with {st}"));
+            }
+            if result.verdict.is_none() && result.problem.is_none() {
+                result.problem = Some("run ended without a verdict".into());
+            }
+            return Ok(result);
+        }
+        let quiet = last_seen.lock().unwrap().elapsed();
+        if stop() || quiet > s.stall_timeout || start.elapsed() > s.agent_timeout {
+            kill_group(&mut child);
+            let why = if stop() {
+                "stopped"
+            } else if quiet > s.stall_timeout {
+                "stalled: no output for too long"
+            } else {
+                "took too long"
+            };
+            return Err(why.into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn prompt_for(item: &bookkeeping::Item, verify: &str, attempt: u32, previous: &str) -> String {
+    let mut p = format!(
+        "Backlog item {id} (`{ty}`):\n\n{text}\n",
+        id = item.id,
+        ty = item.item_type.clone().unwrap_or_default(),
+        text = item.text
+    );
+    for e in &item.extra {
+        p.push_str(e);
+        p.push('\n');
+    }
+    p.push_str(&format!(
+        "\nRules for this run:\n\
+         1. Work only in this folder. Do not use git at all: no commit, branch, checkout or push. Baton commits for you.\n\
+         2. Do not start dev servers or background commands.\n\
+         3. Do not edit backlog.md, changelog.md or the concept.md header; Baton does that.\n\
+         4. Do not weaken checks: no edits to test, lint or type config, package.json scripts or AGENTS.md, and no deleting tests.\n\
+         5. When done, make sure `{verify}` passes.\n\
+         6. End with the verdict: status done (with a one-sentence summary for the changelog), \
+         needs_input (with one clear question for Amit, and options if useful), or failed (say why in question).\n"
+    ));
+    if attempt > 1 && !previous.is_empty() {
+        p.push_str(&format!("\nThis is attempt {attempt}. The branch already holds earlier work:\n{previous}\n"));
+    }
+    p
+}
+
+// ---------- the safety-net guard ----------
+
+/// Changes to the checks themselves go to Amit instead of merging.
+pub fn guard(changed: &[(String, String)], package_diff: &str) -> Option<String> {
+    for (status, path) in changed {
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let is_test = name.contains(".test.") || name.contains(".spec.") || path.starts_with("tests/") || path.contains("/tests/");
+        if status.starts_with('D') && is_test {
+            return Some(format!("this change deletes a test: {path}"));
+        }
+        let config = path == "AGENTS.md"
+            || path.starts_with(".github/")
+            || name.starts_with("tsconfig")
+            || name.starts_with("vitest.config")
+            || name.starts_with("vite.config")
+            || name.starts_with("playwright.config")
+            || name.starts_with("eslint.config")
+            || name.starts_with(".eslintrc")
+            || name.starts_with("biome.json")
+            || name.starts_with(".prettierrc");
+        if config {
+            return Some(format!("this change touches the checks: {path}"));
+        }
+    }
+    let mut in_scripts = false;
+    for line in package_diff.lines() {
+        let body = line.get(1..).unwrap_or("").trim();
+        if body.starts_with("\"scripts\"") {
+            in_scripts = true;
+        } else if in_scripts && body.starts_with('}') {
+            in_scripts = false;
+        }
+        if in_scripts && (line.starts_with('+') || line.starts_with('-')) && !line.starts_with("+++") && !line.starts_with("---") {
+            return Some("this change edits package.json scripts".into());
+        }
+    }
+    None
+}
+
+// ---------- one item ----------
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Outcome {
+    /// Merged into main; `pushed` is false when there is no origin.
+    Done { commit: String, pushed: bool, push_error: Option<String> },
+    /// Card moved to Needs input with this question.
+    NeedsInput { question: String },
+    /// Back to the top of Open (stopped, crashed once, usage limit).
+    Interrupted { reason: String, limited: bool, resets_at: Option<i64> },
+    /// Merged work waits: the user's folder blocks the fast-forward.
+    Blocked { message: String },
+}
+
+/// Progress for the UI: (phase, detail).
+pub type Progress<'a> = &'a mut dyn FnMut(&str, &str);
+
+pub struct ItemRun<'a> {
+    pub settings: &'a Settings,
+    pub project: &'a Path,
+    pub id: &'a str,
+    pub attempt: u32,
+    pub stop: &'a dyn Fn() -> bool,
+    pub progress: Progress<'a>,
+    pub usage: &'a mut dyn FnMut(&serde_json::Value),
+}
+
+struct Paths {
+    worktree: PathBuf,
+    branch: String,
+    run_dir: PathBuf,
+}
+
+fn paths(s: &Settings, project: &Path, id: &str, run_id: &str) -> Paths {
+    let lid = id.to_lowercase();
+    Paths {
+        worktree: worktree_root(project).join(&lid),
+        branch: format!("baton/{lid}"),
+        run_dir: s.home.join("runs").join(project_name(project)).join(&lid).join(run_id),
+    }
+}
+
+fn branch_exists(project: &Path, branch: &str) -> bool {
+    git_ok(project, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+}
+
+fn ensure_worktree(project: &Path, p: &Paths) -> Result<(), String> {
+    if p.worktree.join(".git").exists() {
+        return Ok(());
+    }
+    if p.worktree.exists() {
+        fs::remove_dir_all(&p.worktree).map_err(|e| e.to_string())?;
+    }
+    let _ = git(project, &["worktree", "prune"]);
+    fs::create_dir_all(p.worktree.parent().unwrap()).map_err(|e| e.to_string())?;
+    let wt = p.worktree.to_string_lossy().to_string();
+    if branch_exists(project, &p.branch) {
+        git(project, &["worktree", "add", "--quiet", &wt, &p.branch])?;
+    } else {
+        git(project, &["worktree", "add", "--quiet", "-b", &p.branch, &wt, "main"])?;
+    }
+    Ok(())
+}
+
+fn remove_worktree(project: &Path, p: &Paths, drop_branch: bool) {
+    let wt = p.worktree.to_string_lossy().to_string();
+    let _ = git(project, &["worktree", "remove", "--force", &wt]);
+    if p.worktree.exists() {
+        let _ = fs::remove_dir_all(&p.worktree);
+    }
+    let _ = git(project, &["worktree", "prune"]);
+    if drop_branch {
+        let _ = git(project, &["branch", "-D", &p.branch]);
+    }
+}
+
+/// Commit whatever is in the worktree; true if there was something.
+fn commit_all(wt: &Path, message: &str) -> Result<bool, String> {
+    git(wt, &["add", "-A"])?;
+    if git_ok(wt, &["diff", "--cached", "--quiet"]) {
+        return Ok(false);
+    }
+    git(wt, &["-c", "user.name=Baton", "-c", "user.email=baton@localhost", "commit", "--quiet", "--no-verify", "-m", message])?;
+    Ok(true)
+}
+
+fn commit_identity(project: &Path) -> Vec<String> {
+    // Squash commits carry the user's own identity when git has one.
+    let name = git(project, &["config", "user.name"]).unwrap_or_else(|_| "Baton".into());
+    let email = git(project, &["config", "user.email"]).unwrap_or_else(|_| "baton@localhost".into());
+    vec!["-c".into(), format!("user.name={name}"), "-c".into(), format!("user.email={email}")]
+}
+
+/// Park the item: WIP on its branch, worktree gone, card in Needs input with the question.
+fn to_needs_input(project: &Path, p: &Paths, id: &str, question: &str) -> Result<Outcome, String> {
+    if p.worktree.exists() {
+        let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
+    }
+    remove_worktree(project, p, false);
+    let q = question.replace('\n', " ");
+    let q = if q.trim().is_empty() { "The run stopped without a question; see the run log.".to_string() } else { q };
+    backlog_commit(project, &format!("{id}: needs input (Baton)"), |src| {
+        bookkeeping::move_item(src, id, "Needs input", Some(&format!("Question: {q}")))
+    })?;
+    Ok(Outcome::NeedsInput { question: q })
+}
+
+/// The `_ops` worktree, detached, for backlog-only commits.
+fn ops_worktree(project: &Path) -> Result<PathBuf, String> {
+    let ops = worktree_root(project).join("_ops");
+    if !ops.join(".git").exists() {
+        if ops.exists() {
+            fs::remove_dir_all(&ops).map_err(|e| e.to_string())?;
+        }
+        let _ = git(project, &["worktree", "prune"]);
+        fs::create_dir_all(ops.parent().unwrap()).map_err(|e| e.to_string())?;
+        git(project, &["worktree", "add", "--quiet", "--detach", &ops.to_string_lossy(), "main"])?;
+    }
+    Ok(ops)
+}
+
+/// Commit an edit to backlog.md straight onto `main` (via `_ops`) and push.
+pub fn backlog_commit(project: &Path, message: &str, edit: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
+    let _ = sync_from_origin(project);
+    let ops = ops_worktree(project)?;
+    for _ in 0..3 {
+        let old = git(project, &["rev-parse", "refs/heads/main"])?;
+        git(&ops, &["checkout", "--quiet", "--detach", &old])?;
+        git(&ops, &["reset", "--quiet", "--hard", &old])?;
+        let path = ops.join("backlog.md");
+        let src = fs::read_to_string(&path).map_err(|e| format!("backlog.md: {e}"))?;
+        let next = edit(&src)?;
+        if next == src {
+            return Ok(());
+        }
+        fs::write(&path, &next).map_err(|e| e.to_string())?;
+        let concept = ops.join("concept.md");
+        if let Ok(c) = fs::read_to_string(&concept) {
+            let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&next).to_string());
+            let c = bookkeeping::set_header_field(&c, "updated", &today());
+            let _ = fs::write(&concept, c);
+        }
+        let mut args: Vec<String> = commit_identity(project);
+        args.extend(["commit".into(), "--quiet".into(), "--no-verify".into(), "-am".into(), message.into()]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        git(&ops, &args)?;
+        let commit = git(&ops, &["rev-parse", "HEAD"])?;
+        match with_repo_lock(project, || Ok(publish(project, &old, &commit))) ? {
+            Ok(()) => {
+                let _ = push(project);
+                return Ok(());
+            }
+            Err(PublishError::Moved) => continue,
+            Err(PublishError::Blocked(m)) => return Err(format!("your folder blocks the backlog update: {m}")),
+            Err(PublishError::Other(m)) => return Err(m),
+        }
+    }
+    Err("main kept moving; backlog not updated".into())
+}
+
+/// Run one backlog item, end to end.
+pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
+    let s = r.settings;
+    let project = r.project;
+    let id = r.id;
+    let run_id = new_run_id();
+    let p = paths(s, project, id, &run_id);
+    fs::create_dir_all(&p.run_dir).map_err(|e| e.to_string())?;
+    let say = |r: &mut ItemRun, phase: &str, detail: &str| (r.progress)(phase, detail);
+
+    let verify = verify_command(project).ok_or("AGENTS.md on main has no `Verify:` line")?;
+    say(r, "sync", "");
+    sync_from_origin(project)?;
+    let main_src = git(project, &["show", "main:backlog.md"])?;
+    let item = bookkeeping::find_item(&main_src, id).ok_or(format!("{id} is not in backlog.md on main"))?;
+
+    say(r, "worktree", &p.worktree.to_string_lossy());
+    ensure_worktree(project, &p)?;
+    let install_log = p.run_dir.join("install.log");
+    if let Some(cmd) = install_command(&p.worktree) {
+        say(r, "install", cmd);
+        if let Err(e) = sh_logged(s, &p.worktree, cmd, &install_log, s.install_timeout) {
+            return to_needs_input(project, &p, id, &format!("Install failed: {e}. {}", tail(&install_log, 5)));
+        }
+    }
+
+    let previous = if r.attempt > 1 { git(&p.worktree, &["diff", "main", "--stat"]).unwrap_or_default() } else { String::new() };
+    let prompt = prompt_for(&item, &verify, r.attempt, &previous);
+    let _ = fs::write(p.run_dir.join("prompt.md"), &prompt);
+    say(r, "agent", "");
+    let result = run_agent(s, &p.worktree, &prompt, &p.run_dir.join("events.ndjson"), r.stop, r.usage);
+    let result = match result {
+        Ok(res) => res,
+        Err(why) => {
+            let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
+            remove_worktree(project, &p, false);
+            return Ok(Outcome::Interrupted { reason: why, limited: false, resets_at: None });
+        }
+    };
+    let _ = fs::write(p.run_dir.join("verdict.json"), serde_json::to_string_pretty(&result.verdict).unwrap_or_default());
+    if result.limited {
+        let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
+        remove_worktree(project, &p, false);
+        return Ok(Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: result.resets_at });
+    }
+    let verdict = match (result.verdict, result.problem) {
+        (Some(v), _) => v,
+        (None, problem) => {
+            let why = problem.unwrap_or_else(|| "run ended without a verdict".into());
+            if r.attempt < 2 {
+                let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
+                remove_worktree(project, &p, false);
+                return Ok(Outcome::Interrupted { reason: why, limited: false, resets_at: None });
+            }
+            return to_needs_input(project, &p, id, &format!("The run failed twice: {why}"));
+        }
+    };
+    match verdict.status.as_str() {
+        "done" => {}
+        "needs_input" => {
+            let mut q = verdict.question.clone();
+            if !verdict.options.is_empty() {
+                q.push_str(&format!(" Options: {}.", verdict.options.join(" / ")));
+            }
+            return to_needs_input(project, &p, id, &q);
+        }
+        _ => {
+            let why = if verdict.question.is_empty() { verdict.summary.clone() } else { verdict.question.clone() };
+            return to_needs_input(project, &p, id, &format!("The agent could not finish: {why}"));
+        }
+    }
+
+    // ---- the agent says done: build the one commit that lands ----
+    say(r, "commit", "");
+    commit_all(&p.worktree, &format!("{id}: work (Baton)"))?;
+    let summary = verdict.summary.trim().replace('\n', " ");
+    let summary = if summary.is_empty() { item.text.clone() } else { summary };
+    let ident = commit_identity(project);
+    let mut installed_at = git(&p.worktree, &["rev-parse", "HEAD"])?;
+
+    for round in 0..3 {
+        let main = git(project, &["rev-parse", "refs/heads/main"])?;
+        let base = git(&p.worktree, &["merge-base", "main", "HEAD"])?;
+        let head = git(&p.worktree, &["rev-parse", "HEAD"])?;
+        if base == head {
+            return to_needs_input(project, &p, id, "The agent said done but changed nothing.");
+        }
+        // Squash onto the merge base, then rebase onto current main.
+        git(&p.worktree, &["reset", "--quiet", "--soft", &base])?;
+        let message = format!("{id}: {summary}\n\nBaton-Item: {id}\nBaton-Run: {run_id}");
+        let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
+        args.extend(["commit", "--quiet", "--no-verify", "-m", &message]);
+        git(&p.worktree, &args)?;
+        say(r, "rebase", "");
+        if git(&p.worktree, &["rebase", "--quiet", &main]).is_err() {
+            let _ = git(&p.worktree, &["rebase", "--abort"]);
+            return to_needs_input(project, &p, id, "The work conflicts with newer changes on main.");
+        }
+
+        // Bookkeeping, inside the same commit.
+        say(r, "bookkeeping", "");
+        let backlog_path = p.worktree.join("backlog.md");
+        let backlog = fs::read_to_string(&backlog_path).map_err(|e| e.to_string())?;
+        let backlog = bookkeeping::remove_item(&backlog, id)?;
+        fs::write(&backlog_path, &backlog).map_err(|e| e.to_string())?;
+        let changelog_path = p.worktree.join("changelog.md");
+        if let Ok(log) = fs::read_to_string(&changelog_path) {
+            let ty = item.item_type.as_deref().map(|t| format!(" `{t}`")).unwrap_or_default();
+            let line = format!("- **{}**{ty} {summary}", item.id);
+            fs::write(&changelog_path, bookkeeping::add_changelog_line(&log, &line)).map_err(|e| e.to_string())?;
+        }
+        let concept_path = p.worktree.join("concept.md");
+        if let Ok(c) = fs::read_to_string(&concept_path) {
+            let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&backlog).to_string());
+            let c = bookkeeping::set_header_field(&c, "updated", &today());
+            fs::write(&concept_path, c).map_err(|e| e.to_string())?;
+        }
+        git(&p.worktree, &["add", "-A"])?;
+        let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
+        args.extend(["commit", "--quiet", "--no-verify", "--amend", "--no-edit"]);
+        git(&p.worktree, &args)?;
+
+        // The guard.
+        let names = git(&p.worktree, &["diff", "--name-status", "main", "HEAD"])?;
+        let changed: Vec<(String, String)> = names
+            .lines()
+            .filter_map(|l| {
+                let mut parts = l.split('\t');
+                Some((parts.next()?.to_string(), parts.last()?.to_string()))
+            })
+            .collect();
+        let pkg = git(&p.worktree, &["diff", "-U1000", "main", "HEAD", "--", "package.json"]).unwrap_or_default();
+        if let Some(why) = guard(&changed, &pkg) {
+            return to_needs_input(project, &p, id, &format!("{why}. Merge it by hand if that is intended."));
+        }
+
+        // Verify the exact tree that lands.
+        let lock_changed = git(&p.worktree, &["diff", "--name-only", &installed_at, "HEAD"])
+            .map(|d| d.lines().any(|f| LOCKFILES.contains(&f)))
+            .unwrap_or(true);
+        if lock_changed {
+            if let Some(cmd) = install_command(&p.worktree) {
+                say(r, "install", cmd);
+                if let Err(e) = sh_logged(s, &p.worktree, cmd, &install_log, s.install_timeout) {
+                    return to_needs_input(project, &p, id, &format!("Install failed: {e}"));
+                }
+            }
+        }
+        installed_at = git(&p.worktree, &["rev-parse", "HEAD"])?;
+        say(r, "verify", &verify);
+        let verify_log = p.run_dir.join("verify.log");
+        let _ = fs::remove_file(&verify_log);
+        if let Err(e) = sh_logged(s, &p.worktree, &verify, &verify_log, s.verify_timeout) {
+            return to_needs_input(project, &p, id, &format!("Verify failed ({e}): {}", tail(&verify_log, 8).replace('\n', " ⏎ ")));
+        }
+
+        // Publish under the lock.
+        say(r, "publish", "");
+        let commit = git(&p.worktree, &["rev-parse", "HEAD"])?;
+        let published = with_repo_lock(project, || Ok(publish(project, &main, &commit)))?;
+        match published {
+            Ok(()) => {
+                say(r, "push", "");
+                let (pushed, push_error) = match push(project) {
+                    Ok(pushed) => (pushed, None),
+                    Err(e) => (false, Some(e)),
+                };
+                remove_worktree(project, &p, true);
+                return Ok(Outcome::Done { commit, pushed, push_error });
+            }
+            Err(PublishError::Moved) => {
+                say(r, "rebase", &format!("main moved, round {}", round + 2));
+                // Undo the bookkeeping so the next round redoes it on the new main.
+                git(&p.worktree, &["reset", "--quiet", "--hard", "HEAD"])?;
+                continue;
+            }
+            Err(PublishError::Blocked(m)) => {
+                // Keep the worktree and branch: the commit is ready and waits.
+                return Ok(Outcome::Blocked { message: format!("Merged work is waiting: {m}") });
+            }
+            Err(PublishError::Other(m)) => return Err(m),
+        }
+    }
+    to_needs_input(project, &p, id, "main kept moving while this was being merged.")
+}
+
+/// Retry publishing a commit that was blocked by the user's folder.
+pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
+    let lid = id.to_lowercase();
+    let branch = format!("baton/{lid}");
+    let commit = git(project, &["rev-parse", &format!("refs/heads/{branch}")])?;
+    let main = git(project, &["rev-parse", "refs/heads/main"])?;
+    if !git_ok(project, &["merge-base", "--is-ancestor", &main, &commit]) {
+        return Err("main moved; run the item again".into());
+    }
+    match with_repo_lock(project, || Ok(publish(project, &main, &commit)))? {
+        Ok(()) => {
+            let (pushed, push_error) = match push(project) {
+                Ok(p) => (p, None),
+                Err(e) => (false, Some(e)),
+            };
+            let p = Paths { worktree: worktree_root(project).join(&lid), branch, run_dir: PathBuf::new() };
+            remove_worktree(project, &p, true);
+            Ok(Outcome::Done { commit, pushed, push_error })
+        }
+        Err(PublishError::Blocked(m)) => Ok(Outcome::Blocked { message: format!("Merged work is waiting: {m}") }),
+        Err(PublishError::Moved) => Err("main moved; run the item again".into()),
+        Err(PublishError::Other(m)) => Err(m),
+    }
+}
+
+/// Whether `main` already has a commit for this item (recovery).
+pub fn landed(project: &Path, id: &str) -> bool {
+    git(project, &["log", "main", "-n", "200", "--format=%(trailers:key=Baton-Item,valueonly)"])
+        .map(|out| out.lines().any(|l| l.trim().eq_ignore_ascii_case(id)))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests;

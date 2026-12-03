@@ -1,6 +1,9 @@
 //! Baton's native side: find develop projects, read a project's board files,
 //! write `backlog.md` atomically, and tell the window when the files change.
 
+mod bookkeeping;
+pub mod runner;
+
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::fs;
