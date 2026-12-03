@@ -37,7 +37,7 @@ AMIT SAYS (2026-12-03): a simple UI to automate and speed up the development pro
 2. Similar products, verified 2026-12-03: Conductor (conductor.build), a Mac app that runs parallel Claude Code sessions in worktrees with diffs, checks and PRs; Baton (Product Hunt "baton-2"), a desktop orchestrator for Claude Code, Gemini and Codex CLI in worktrees. Both are workspace and chat centred, with a person reviewing each diff. The angle here: backlog-driven and autonomous, tied to the Projects files (`backlog.md`, `changelog.md`, the concept header), merged on verify.
 3. Stack: Tauri + React with Glaze, like Monocle (decided 2026-12-03; Amit leaves the stack to Claude's pick).
 
-4. Runner design (v0.2): `docs/runner-design.md`, written by Fable 2026-12-03. Its open points start with a half-day spike.
+4. Runner design (step 2, the runner): `docs/runner-design.md`, written by Fable 2026-12-03. Its open points start with a half-day spike.
 
 ## Decisions
 - 2026-12-03: Idea captured; a native app rather than a web page, because a browser page cannot start Claude Code.

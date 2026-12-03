@@ -1,4 +1,4 @@
-# Baton runner — design note (v0.2)
+# Baton runner — design note (step 2)
 
 Date: 2026-12-03. Scope: the part of Baton that runs Claude Code unattended, per project.
 CLI facts were checked against the official docs on 2026-12-03. Anything not confirmed is marked **UNVERIFIED**.
@@ -112,7 +112,7 @@ Lifecycle:
 Dependencies (the runner installs, before the agent starts, so no tokens are spent on it):
 
 1. pnpm projects (Duet): `pnpm install --frozen-lockfile --prefer-offline`. The pnpm store hard-links files, so a new worktree costs seconds and little disk.
-2. npm projects: `npm ci --prefer-offline`. Slower and a full copy per worktree. Acceptable for v0.2.
+2. npm projects: `npm ci --prefer-offline`. Slower and a full copy per worktree. Acceptable for the first runner.
 3. Later speed-up for npm: clone the main folder's `node_modules` with APFS copy-on-write (`cp -c -R`) when the lockfile hash matches. Read-only on his folder.
 4. Never symlink `node_modules` from his folder. An agent adding a package would then change his checkout.
 5. Reinstall whenever the lockfile changes (after the agent's work, or after a rebase).
@@ -299,7 +299,7 @@ Location: `~/Library/Application Support/Baton/`. Format: JSON with `schemaVersi
 
 Not stored: card text, order, questions, answers, done history (they live in `backlog.md` and `changelog.md` on `main`). Existing `baton/*` branches and worktrees are read from git on launch.
 
-## 8. v0.2 build order
+## 8. Runner build order
 1. Spike (half a day, decides sections 1 and 4): one real `claude -p` run with the flags above. Confirm `structured_output` with `stream-json`, see whether `rate_limit_event` appears, try `claude -p "/usage"`.
 2. Run one item by hand-picked ID: worktree, install, agent, events to `events.ndjson`, verdict parsing. No merge yet.
 3. Runner verify + squash + rebase + publish, with the repo lock and both publish cases. Test with a dirty folder on `main`.
