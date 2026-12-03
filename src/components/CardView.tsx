@@ -3,7 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import { StatusDot } from "@amit-kap/glaze/components/status-dot";
 import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { cn } from "@amit-kap/glaze/lib/utils";
-import { CardContextMenu, CardMenuButton, type MenuEntry } from "./CardMenu";
+import { CardMenuButton, type MenuEntry } from "./CardMenu";
 
 interface Props {
   id: string | null;
@@ -38,6 +38,7 @@ const plain = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]
 
 export function CardView({ id, type, title, text, checked, notes = [], readOnly, live, dragging, busy, marker, menu, onDelete, onEdit, onDragStart, onDragEnd, onDragOver, children }: Props) {
   const [editing, setEditing] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState(text);
   const ref = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -79,6 +80,13 @@ export function CardView({ id, type, title, text, checked, notes = [], readOnly,
       onDragEnd={onDragEnd}
       onDragOver={onDragOver}
       onDoubleClick={start}
+      onContextMenu={(e) => {
+        // Right-click opens the same menu as the button. Base UI's ContextMenu
+        // trigger swallowed mouse presses in WebKit (no drag, no button click).
+        if (!entries.length || editing) return;
+        e.preventDefault();
+        setMenuOpen(true);
+      }}
       onKeyDown={(e) => {
         if (editing || e.target !== e.currentTarget) return;
         if (e.key === "Enter") {
@@ -145,9 +153,9 @@ export function CardView({ id, type, title, text, checked, notes = [], readOnly,
         </p>
       )}
       {children}
-      {entries.length > 0 && <CardMenuButton entries={entries} />}
+      {entries.length > 0 && <CardMenuButton entries={entries} open={menuOpen} onOpenChange={setMenuOpen} />}
     </div>
   );
 
-  return entries.length > 0 ? <CardContextMenu entries={entries}>{card}</CardContextMenu> : card;
+  return card;
 }

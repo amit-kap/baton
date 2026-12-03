@@ -2,16 +2,6 @@ import { Fragment } from "react";
 import { Check, Ellipsis, type LucideIcon } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
-  ContextMenuTrigger,
-} from "@amit-kap/glaze/components/context-menu";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -39,12 +29,9 @@ export interface MenuEntry {
   separatorBefore?: boolean;
 }
 
-/** The same entries in both menu kits, so the button and right-click always agree. */
-function Entries({ entries, kit }: { entries: MenuEntry[]; kit: "dropdown" | "context" }) {
-  const K =
-    kit === "dropdown"
-      ? { Item: DropdownMenuItem, Sep: DropdownMenuSeparator, Sub: DropdownMenuSub, Trigger: DropdownMenuSubTrigger, Content: DropdownMenuSubContent }
-      : { Item: ContextMenuItem, Sep: ContextMenuSeparator, Sub: ContextMenuSub, Trigger: ContextMenuSubTrigger, Content: ContextMenuSubContent };
+/** The menu entries; the button and right-click open the same menu. */
+function Entries({ entries }: { entries: MenuEntry[] }) {
+  const K = { Item: DropdownMenuItem, Sep: DropdownMenuSeparator, Sub: DropdownMenuSub, Trigger: DropdownMenuSubTrigger, Content: DropdownMenuSubContent };
   return entries.map((e) => {
     const Icon = e.icon;
     return (
@@ -77,9 +64,17 @@ function Entries({ entries, kit }: { entries: MenuEntry[]; kit: "dropdown" | "co
 }
 
 /** The Ellipsis button at a card's top right; shown on hover or focus. */
-export function CardMenuButton({ entries }: { entries: MenuEntry[] }) {
+export function CardMenuButton({
+  entries,
+  open,
+  onOpenChange,
+}: {
+  entries: MenuEntry[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
         render={<Button variant="ghost" size="icon-xs" aria-label="Card actions" />}
         className="absolute top-2 right-2 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100 data-popup-open:opacity-100"
@@ -88,20 +83,8 @@ export function CardMenuButton({ entries }: { entries: MenuEntry[] }) {
         <Ellipsis />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-48">
-        <Entries entries={entries} kit="dropdown" />
+        <Entries entries={entries} />
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-/** Right-click on a card opens the same entries. */
-export function CardContextMenu({ entries, children }: { entries: MenuEntry[]; children: React.ReactNode }) {
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger className="flex flex-col">{children}</ContextMenuTrigger>
-      <ContextMenuContent className="min-w-48">
-        <Entries entries={entries} kit="context" />
-      </ContextMenuContent>
-    </ContextMenu>
   );
 }

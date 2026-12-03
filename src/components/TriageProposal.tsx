@@ -45,19 +45,19 @@ export function TriageProposal({ board, backlog, changelog, result, onAccept, on
         if (e.key === "Escape") onCancel();
       }}
     >
-      <div className="flex gap-2">
+      <div className="flex flex-col gap-2">
         <Input
           size="sm"
           value={id}
           aria-label="ID"
-          className="w-20 font-mono"
+          className="font-mono"
           onChange={(e) => {
             setId(e.target.value);
             setTouched(true);
             setError(null);
           }}
         />
-        <NativeSelect size="sm" aria-label="Type" value={type} onChange={(e) => setType(e.target.value)} className="min-w-0 flex-1">
+        <NativeSelect size="sm" aria-label="Type" value={type} onChange={(e) => setType(e.target.value)} className="w-full">
           {TYPES.map((t) => (
             <NativeSelectOption key={t} value={t}>
               {t}
