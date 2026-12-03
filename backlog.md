@@ -8,7 +8,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ## Open items
 
 ### Board (v0.1)
-- [ ] **B1** `feat` The board for one project: pick a develop project from `~/Personal/Projects`, show its `backlog.md` as columns Inbox | Open | WIP | Done | Needs input (Done = the latest `changelog.md` lines). Add a card to Inbox, drag between columns, edit a card's text; every change writes `backlog.md` and keeps its format (sections, `- [ ] **ID** \`type\` text`). Reloads when the file changes on disk.
 - [ ] **B2** `feat` Project list: every develop project with its concept header (kind, phase, version, next, open), Running/Paused badge placeholder.
 
 ### Runner (v0.2)
