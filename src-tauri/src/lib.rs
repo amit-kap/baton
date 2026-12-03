@@ -2,6 +2,7 @@
 //! write `backlog.md` atomically, and tell the window when the files change.
 
 mod bookkeeping;
+mod created;
 pub mod manager;
 pub mod runner;
 
@@ -215,6 +216,25 @@ fn card_models(m: State<Arc<Manager>>, dir: String) -> manager::CardModels {
     m.card_models(&dir)
 }
 
+/// When each card was created: git history of backlog.md, overlaid by Baton's own records.
+#[tauri::command]
+async fn card_created(m: State<'_, Arc<Manager>>, dir: String) -> Result<created::Created, String> {
+    let m = m.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut c = created::from_git(std::path::Path::new(&dir));
+        c.extend(m.created_records(&dir));
+        c
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Record creation times Baton knows exactly (a note added, a note triaged).
+#[tauri::command]
+fn record_created(m: State<Arc<Manager>>, dir: String, entries: std::collections::HashMap<String, i64>) {
+    m.record_created(&dir, entries)
+}
+
 #[tauri::command]
 fn set_card_model(m: State<Arc<Manager>>, dir: String, id: String, model: Option<String>, effort: Option<String>) -> Result<(), String> {
     m.set_card_model(&dir, &id, model, effort)
@@ -287,6 +307,8 @@ pub fn run() {
             triage,
             suggest_models,
             card_models,
+            card_created,
+            record_created,
             set_card_model,
             set_card_models,
             open_path

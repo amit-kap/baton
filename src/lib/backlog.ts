@@ -631,3 +631,20 @@ export function parseChangelog(src: string, limit = 20): DoneEntry[] {
   }
   return out;
 }
+
+/** The key Baton stores a card's created time under; matches `created::key_of` in Rust. */
+export function cardKey(card: Pick<Card, "id" | "raw">): string {
+  if (card.id) return card.id;
+  const rest = card.raw.trimStart().replace(/^[-*+] /, "").replace(/^\[[ xX]\] /, "");
+  return `note:${rest.trim()}`;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** "3 Dec, 19:08"; the year is added when it is not this year. `long` gives "3 December 2026, 19:08". */
+export function formatCreated(seconds: number, long = false, now = new Date()): string {
+  const d = new Date(seconds * 1000);
+  const month = d.toLocaleString("en-GB", { month: long ? "long" : "short" });
+  const year = long || d.getFullYear() !== now.getFullYear() ? ` ${d.getFullYear()}` : "";
+  return `${d.getDate()} ${month}${year}, ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}

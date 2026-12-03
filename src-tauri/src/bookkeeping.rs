@@ -78,7 +78,7 @@ struct ParsedItem {
 }
 
 /// An item ID: one to three capital letters, digits, an optional lowercase letter.
-fn is_id(s: &str) -> bool {
+pub fn is_id(s: &str) -> bool {
     let letters = s.chars().take_while(|c| c.is_ascii_uppercase()).count();
     if !(1..=3).contains(&letters) {
         return false;

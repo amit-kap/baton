@@ -25,6 +25,8 @@ interface Props {
   busy?: boolean;
   /** "Sonnet · medium"; fainter when it is the default. */
   model?: { label: string; explicit: boolean };
+  /** When the card was created, already formatted. */
+  created?: string;
   /** One muted line under the text. */
   marker?: { icon: LucideIcon; text: string };
   /** The menu's entries; `edit` and `answer` open the card's dialog. */
@@ -41,7 +43,7 @@ interface Props {
 /** Strip Markdown emphasis and code ticks for display only; the file keeps them. */
 const plain = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
 
-export function CardView({ id, type, title, text, body = "", checked, notes = [], readOnly, live, dragging, busy, model, marker, menu, onDelete, onOpen, onDragStart, onDragEnd, onDragOver, children }: Props) {
+export function CardView({ id, type, title, text, body = "", checked, notes = [], readOnly, live, dragging, busy, model, created, marker, menu, onDelete, onOpen, onDragStart, onDragEnd, onDragOver, children }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
@@ -118,8 +120,11 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
           {marker.text}
         </p>
       )}
-      {model && (
-        <p className={cn("truncate text-xs text-muted-foreground", !model.explicit && "text-muted-foreground/60")}>{model.label}</p>
+      {(model || created) && (
+        <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+          {model && <span className={cn("min-w-0 truncate", !model.explicit && "text-muted-foreground/60")}>{model.label}</span>}
+          {created && <span className="ml-auto shrink-0 tabular-nums">{created}</span>}
+        </p>
       )}
       {children}
       {entries.length > 0 && <CardMenuButton entries={entries} open={menuOpen} onOpenChange={setMenuOpen} />}

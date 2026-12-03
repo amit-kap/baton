@@ -55,9 +55,13 @@ import {
   type DoneEntry,
   type Triaged,
   type TriageResult,
+  cardKey,
+  formatCreated,
+  splitTitle,
 } from "../lib/backlog";
 import { openPath, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
 import { useCardModels } from "../lib/useCardModels";
+import { useCardCreated } from "../lib/useCardCreated";
 import { CardView } from "./CardView";
 import { CardDialog, type DialogTarget, type Setting, type Spot } from "./CardDialog";
 import { SuggestDialog, type Suggestions } from "./SuggestDialog";
@@ -144,6 +148,8 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
   const [draft, setDraft] = useState("");
   const [triages, setTriages] = useState<Record<string, Triage>>({});
   const settings = useCardModels(dir);
+  const [created, remember] = useCardCreated(dir);
+  const createdText = (key: string | null) => (key && created[key] ? formatCreated(created[key]) : undefined);
   const [dialog, setDialog] = useState<DialogTarget | null>(null);
   const [suggest, setSuggest] = useState<{ status: "loading" } | { status: "ready"; items: Suggestions } | null>(null);
 
@@ -241,6 +247,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     }).then((ok) => {
       if (!ok) return;
       clearTriage(card);
+      remember({ [t.id]: created[cardKey(card)] ?? Math.floor(Date.now() / 1000) });
       setCardModel(dir, t.id, setting.model, setting.effort).catch((e) => errorToast("Could not save the model", e));
     });
   };
@@ -252,14 +259,14 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
   const openCard = (card: Card, column: ColumnId, live: boolean, focusAnswer = false) => {
     if (live) {
       const { model, effort } = settingFor(settings, card.id);
-      setDialog({ kind: "view", id: card.id, type: card.type, column: "In progress", title: card.text, body: card.body, notes: [], setting: { model, effort } });
+      setDialog({ kind: "view", id: card.id, type: card.type, column: "In progress", title: card.text, body: card.body, notes: [], setting: { model, effort }, created: created[cardKey(card)] });
     } else {
       setDialog({ kind: "edit", card, column, focusAnswer });
     }
   };
 
   const openDone = (d: DoneEntry) =>
-    setDialog({ kind: "view", id: d.id, type: d.type, column: "Done", title: d.title ?? d.text, body: d.title ? d.text : "", notes: [] });
+    setDialog({ kind: "view", id: d.id, type: d.type, column: "Done", title: d.title ?? d.text, body: d.title ? d.text : "", notes: [], created: d.id ? created[d.id] : undefined });
 
   /** Resolves true when everything was written, so the dialog may close. */
   const saveEdit = async (card: Card, edit: CardEdit, withBody: boolean, setting: Setting | null): Promise<boolean> => {
@@ -270,6 +277,16 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
       // A stale card: let apply report it.
     }
     if (textChanged && !(await apply((src) => saveCard(src, card, edit, withBody)))) return false;
+    // A note's key is its text: carry its created time over to the new text.
+    const was = created[cardKey(card)];
+    if (textChanged && !card.id && was) {
+      try {
+        const fresh = parseBacklog(saveCard(backlog, card, edit, withBody)).cards.find((c) => c.line === card.line);
+        if (fresh) remember({ [cardKey(fresh)]: was });
+      } catch {
+        // Stale: nothing to carry.
+      }
+    }
     if (setting && card.id) {
       await setCardModel(dir, card.id, setting.model, setting.effort).catch((e) => errorToast("Could not save the model", e));
     }
@@ -437,7 +454,11 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
 
   const submitNew = () => {
     const text = draft.trim();
-    if (text) apply((src) => addToInbox(src, text));
+    if (text) {
+      const at = Math.floor(Date.now() / 1000);
+      const { title } = splitTitle(text);
+      apply((src) => addToInbox(src, text)).then((ok) => void (ok && remember({ [`note:${title.trim()}`]: at })));
+    }
     setDraft("");
   };
 
@@ -455,7 +476,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
       <ColumnHeader id="done" title="Done" count={done.length} />
       <div role="list" className={LIST}>
         {done.map((d) => (
-          <CardView key={d.key} id={d.id} type={d.type} title={d.title} text={d.text} readOnly onOpen={() => openDone(d)} />
+          <CardView key={d.key} id={d.id} type={d.type} title={d.title} text={d.text} readOnly created={createdText(d.id)} onOpen={() => openDone(d)} />
         ))}
       </div>
     </section>
@@ -470,6 +491,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
         backlog={backlog}
         changelog={changelog}
         settings={settings}
+        created={created}
         columnTitle={columnTitle}
         onClose={closeDialog}
         onSave={saveEdit}
@@ -578,6 +600,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                         notes={column === "needs" ? card.extra : undefined}
                         live={live}
                         model={card.id ? (({ model, effort, explicit }) => ({ label: settingLabel(model, effort), explicit }))(settingFor(settings, card.id)) : undefined}
+                        created={createdText(cardKey(card))}
                         busy={!!tri}
                         marker={marker(card, column, live)}
                         menu={menuFor(card, column, live)}

@@ -278,6 +278,11 @@ pub struct ModelChange {
 
 pub type CardModels = std::collections::BTreeMap<String, CardModel>;
 
+fn created_file(home: &Path, project: &str) -> PathBuf {
+    let name = Path::new(project).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    home.join("created").join(format!("{name}.json"))
+}
+
 fn models_file(home: &Path, project: &str) -> PathBuf {
     let name = Path::new(project).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     home.join("models").join(format!("{name}.json"))
@@ -334,6 +339,24 @@ impl Manager {
     }
 
     /// Every stored card setting of a project, by item ID.
+    /// Creation times Baton recorded itself, by card key (ID or `note:<text>`).
+    pub fn created_records(&self, project: &str) -> HashMap<String, i64> {
+        let _g = self.models_lock.lock().unwrap();
+        read_json(&created_file(&self.home, project))
+    }
+
+    /// Add creation times; an existing record is kept (the first time wins).
+    pub fn record_created(&self, project: &str, entries: HashMap<String, i64>) {
+        let _g = self.models_lock.lock().unwrap();
+        let path = created_file(&self.home, project);
+        let mut all: HashMap<String, i64> = read_json(&path);
+        for (k, v) in entries {
+            all.entry(k).or_insert(v);
+        }
+        write_json(&path, &all);
+        (self.notify)();
+    }
+
     pub fn card_models(&self, project: &str) -> CardModels {
         let _g = self.models_lock.lock().unwrap();
         read_json(&models_file(&self.home, project))

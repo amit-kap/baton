@@ -105,3 +105,11 @@ export const cardModels = (dir: string) => invoke<CardSettings>("card_models", {
 export const setCardModel = (dir: string, id: string, model: string | null, effort: string | null) =>
   invoke<void>("set_card_model", { dir, id, model, effort });
 export const setCardModels = (dir: string, changes: ModelChange[]) => invoke<void>("set_card_models", { dir, changes });
+
+// ---------- created times ----------
+
+/** Unix seconds by card key (`C31` or `note:<text>`). */
+export const cardCreated = (dir: string) => invoke<Record<string, number>>("card_created", { dir });
+/** The first time recorded for a key wins. */
+export const recordCreated = (dir: string, entries: Record<string, number>) =>
+  invoke<void>("record_created", { dir, entries });

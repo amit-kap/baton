@@ -32,6 +32,8 @@ import {
   type Model,
   type Triaged,
   type TriageResult,
+  cardKey,
+  formatCreated,
 } from "../lib/backlog";
 import { ModelSelects, OptionSelect } from "./ModelSelects";
 
@@ -59,6 +61,7 @@ export type DialogTarget =
       body: string;
       notes: string[];
       setting?: Setting;
+      created?: number;
     }
   /** The model's proposal for an Inbox card. */
   | { kind: "proposal"; card: Card; spot: Spot; result: TriageResult };
@@ -69,6 +72,7 @@ interface Props {
   backlog: string;
   changelog: string | null;
   settings: CardSettings;
+  created: Record<string, number>;
   columnTitle: (column: ColumnId) => string;
   onClose: () => void;
   /** `setting` is set only when the model or effort changed. */
@@ -116,6 +120,7 @@ function ViewBody({ target, onClose, guard }: { target: Extract<DialogTarget, { 
         {target.id && <span className="font-mono text-sm text-muted-foreground">{target.id}</span>}
         {target.type && <span className="text-sm text-muted-foreground">{target.type}</span>}
         <span className="text-sm text-muted-foreground">{target.column}</span>
+        <CreatedAt seconds={target.created} />
         {target.setting && (
           <span className="ml-auto text-sm text-muted-foreground">
             {settingLabel(target.setting.model, target.setting.effort)}
@@ -156,6 +161,7 @@ function Notes({ notes }: { notes: string[] }) {
 function EditBody({
   target,
   board,
+  created,
   settings,
   columnTitle,
   onClose,
@@ -232,6 +238,7 @@ function EditBody({
           <OptionSelect label="Group" value={group ?? groups[0]} options={groups} onChange={setGroup} />
         )}
         <span className="text-sm text-muted-foreground">{columnTitle(column)}</span>
+        <CreatedAt seconds={created[cardKey(card)]} />
         {card.id && <ModelSelects className="ml-auto" model={model} effort={effort} onModel={setModel} onEffort={setEffort} />}
       </DialogHeader>
       <div className="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
@@ -307,6 +314,7 @@ function EditBody({
 function ProposalBody({
   target,
   board,
+  created,
   backlog,
   changelog,
   onClose,
@@ -374,6 +382,7 @@ function ProposalBody({
           />
         )}
         <span className="text-sm text-muted-foreground">Inbox</span>
+        <CreatedAt seconds={created[cardKey(target.card)]} />
         <ModelSelects className="ml-auto" model={model} effort={effort} onModel={setModel} onEffort={setEffort} />
       </DialogHeader>
       <div className="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
@@ -417,5 +426,15 @@ function ProposalBody({
         </div>
       </DialogFooter>
     </DialogContent>
+  );
+}
+
+/** The full created date and time, muted, in a dialog header. */
+function CreatedAt({ seconds }: { seconds?: number }) {
+  if (!seconds) return null;
+  return (
+    <time className="text-sm text-muted-foreground tabular-nums" dateTime={new Date(seconds * 1000).toISOString()}>
+      {formatCreated(seconds, true)}
+    </time>
   );
 }
