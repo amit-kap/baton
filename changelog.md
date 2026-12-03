@@ -6,6 +6,7 @@ Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-03
 
+- **M1** `feat` Per-project default model and effort. e0c0d2d
 - **X1** `ux` Remove Open label and add empty-column placeholders. d5cc9f1
 - **A4** The Inbox column's + button is now always visible instead of appearing only on hover. b017cb3
 - **A3** Triage button in the item modal now works with unsaved edits: it saves them, then triages. ab1ea24
