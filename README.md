@@ -6,7 +6,7 @@ Vision (Amit, 2026-12-03): a simple UI to automate and speed up the development 
 
 ## Status
 
-A tool in the Projects develop flow (`~/Personal/Projects/_process/develop.md`, section 9). Work is in `backlog.md`; the design of the agent runner is in `docs/runner-design.md`. Next: **B2**, the project list.
+A tool in the Projects develop flow (`~/Personal/Projects/_process/develop.md`, section 9). Work is in `backlog.md`; the design of the agent runner is in `docs/runner-design.md`. Next: **R1**, the runner spike.
 
 ## Stack
 
@@ -34,4 +34,4 @@ cp -R fixtures/projects /tmp/baton-projects && BATON_PROJECTS_ROOT=/tmp/baton-pr
 
 Test on a copy like this; never point a test at a real project's `backlog.md`.
 
-**Using the board:** pick a project at the top. `+` on Inbox adds a card (Enter adds, Esc closes). Drag cards between columns and groups. Double-click a card, or press Enter on it, to edit its text. Done shows the latest `changelog.md` lines and is read-only. Edits to `backlog.md` from elsewhere show up at once; a save that finds the file changed underneath is refused and the board reloads.
+**Using the board:** pick a project in the sidebar; it lists every develop project with its version, phase or kind, open count and next step (the Paused badge is a placeholder until Start / Pause). `+` on Inbox adds a card (Enter adds, Esc closes). Drag cards between columns and groups. Double-click a card, or press Enter on it, to edit its text. Done shows the latest `changelog.md` lines and is read-only. Edits to `backlog.md` from elsewhere show up at once; a save that finds the file changed underneath is refused and the board reloads.

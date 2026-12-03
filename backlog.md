@@ -7,9 +7,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-### Board (v0.1)
-- [ ] **B2** `feat` Project list: every develop project with its concept header (kind, phase, version, next, open), Running/Paused badge placeholder.
-
 ### Runner (v0.2)
 - [ ] **R1** `chore` Spike, half a day: settle the UNVERIFIED points in `docs/runner-design.md` (stream-json verdict, rate-limit events, `/usage` in `-p`).
 - [ ] **R2** `feat` Run one card end to end: worktree, install, agent, verdict, runner verify, squash-merge, push (build order steps 2–4, 8).

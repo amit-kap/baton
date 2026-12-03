@@ -9,13 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, State};
 
-const BOARD_FILES: [&str; 2] = ["backlog.md", "changelog.md"];
+const BOARD_FILES: [&str; 3] = ["backlog.md", "changelog.md", "concept.md"];
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Project {
     pub name: String,
     pub folder: String,
     pub path: String,
+    pub kind: Option<String>,
+    pub phase: Option<String>,
+    pub version: Option<String>,
+    pub next: Option<String>,
+    pub open: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -51,7 +56,9 @@ pub fn header_field(text: &str, key: &str) -> Option<String> {
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.trim() == key {
-                return Some(v.trim().to_string());
+                let v = v.trim();
+                let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(v);
+                return Some(v.to_string());
             }
         }
     }
@@ -73,7 +80,17 @@ pub fn find_projects(root: &Path) -> Result<Vec<Project>, String> {
             continue;
         }
         let name = header_field(&concept, "name").filter(|n| !n.is_empty()).unwrap_or(folder.clone());
-        out.push(Project { name, folder, path: path.to_string_lossy().to_string() });
+        let field = |k: &str| header_field(&concept, k).filter(|v| !v.is_empty());
+        out.push(Project {
+            name,
+            folder,
+            path: path.to_string_lossy().to_string(),
+            kind: field("kind"),
+            phase: field("phase"),
+            version: field("version"),
+            next: field("next"),
+            open: field("open"),
+        });
     }
     out.sort_by_key(|p| p.name.to_lowercase());
     Ok(out)
@@ -125,8 +142,8 @@ fn write_backlog(dir: String, expected: String, content: String) -> Result<(), S
     write_if_unchanged(&PathBuf::from(dir).join("backlog.md"), &expected, &content)
 }
 
-/// Watch one project folder; emits `board-changed` when backlog.md or
-/// changelog.md changes. Replaces any earlier watch.
+/// Watch one project folder; emits `board-changed` when backlog.md,
+/// changelog.md or concept.md changes. Replaces any earlier watch.
 #[tauri::command]
 fn watch_project(app: AppHandle, state: State<WatchState>, dir: String) -> Result<(), String> {
     let watched = dir.clone();
@@ -170,6 +187,9 @@ mod tests {
         assert_eq!(header_field(text, "status").as_deref(), Some("develop"));
         assert_eq!(header_field(text, "name").as_deref(), Some("Duet"));
         assert_eq!(header_field("# no header\nstatus: develop", "status"), None);
+        let quoted = "---\nnext: \"Amit: review it\"\nversion:\n---\n";
+        assert_eq!(header_field(quoted, "next").as_deref(), Some("Amit: review it"));
+        assert_eq!(header_field(quoted, "version").as_deref(), Some(""));
     }
 
     #[test]
@@ -178,7 +198,7 @@ mod tests {
         let mk = |folder: &str, status: &str| {
             let d = root.path().join(folder);
             fs::create_dir_all(&d).unwrap();
-            fs::write(d.join("concept.md"), format!("---\nname: {folder}\nstatus: {status}\n---\n")).unwrap();
+            fs::write(d.join("concept.md"), format!("---\nname: {folder}\nstatus: {status}\nkind: tool\nversion:\nopen: 3\n---\n")).unwrap();
         };
         mk("alpha", "develop");
         mk("beta", "research");
@@ -186,6 +206,10 @@ mod tests {
         let found = find_projects(root.path()).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].folder, "alpha");
+        assert_eq!(found[0].kind.as_deref(), Some("tool"));
+        assert_eq!(found[0].open.as_deref(), Some("3"));
+        assert_eq!(found[0].version, None);
+        assert_eq!(found[0].phase, None);
     }
 
     #[test]

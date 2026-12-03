@@ -2,12 +2,12 @@
 name: Baton
 status: develop
 kind: tool
-version: build 7
-open: 5
+version: build 8
+open: 4
 track: personal
 platform: macOS
 interest: Run my develop projects from one app instead of opening a Claude Code session each time
-next: B2 project list (every develop project with its concept header)
+next: R1 runner spike (settle the UNVERIFIED points in docs/runner-design.md)
 repo: https://github.com/amit-kap/baton
 source: Amit, 2026-12-03 (from the Projects develop flow)
 updated: 2026-12-03
