@@ -7,7 +7,7 @@ import { Board } from "./components/Board";
 import { ProjectList } from "./components/ProjectList";
 import { RunControls } from "./components/RunControls";
 import { UsagePanel } from "./components/UsagePanel";
-import { listProjects, onBoardChanged, projectsRoot, runnerAnswer, type Project, type ProjectState } from "./lib/api";
+import { listProjects, onBoardChanged, projectsRoot, runnerAnswer, runnerStop, type Project, type ProjectState } from "./lib/api";
 import { useRunner } from "./lib/useRunner";
 import { toast } from "@amit-kap/glaze/components/toast";
 import { useBoard } from "./lib/useBoard";
@@ -123,6 +123,8 @@ export default function App() {
                 backlog={board.backlog}
                 changelog={board.changelog}
                 apply={board.apply}
+                dir={dir ?? ""}
+                onStopNow={() => dir && runnerStop(dir).catch((e) => toast.add({ title: "Could not stop", description: String(e) }))}
                 liveId={runState?.current?.itemId ?? null}
                 onAnswer={answer}
               />

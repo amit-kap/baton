@@ -1,6 +1,22 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { addToInbox, editCard, moveCard, parseBacklog, parseChangelog, type ColumnId } from "./backlog";
+import {
+  addToInbox,
+  deleteCard,
+  editCard,
+  groupLetter,
+  idInUse,
+  isId,
+  moveCard,
+  nextId,
+  parseBacklog,
+  parseChangelog,
+  parseTriage,
+  setType,
+  triageCard,
+  triagePrompt,
+  type ColumnId,
+} from "./backlog";
 
 // Copies of real files, read only. Tests never write to disk.
 const duet = readFileSync(new URL("../../fixtures/projects/duet/backlog.md", import.meta.url), "utf8");
@@ -140,5 +156,120 @@ describe("edits keep the format", () => {
     expect(a1.span).toBe(3);
     const out = moveCard(src, a1, { column: "open" });
     expect(out).toBe("## Open items\n\n- [ ] **A2** `bug` two\n- [ ] **A1** `feat` one\n  - step a\n  - step b\n");
+  });
+});
+
+describe("IDs", () => {
+  it("accepts only real IDs", () => {
+    for (const ok of ["U22", "C24b", "AX1", "ABC10"]) expect(isId(ok)).toBe(true);
+    for (const bad of ["ABCD1", "u1", "U", "22", "U1ab", "Clinic merged into Landing"]) expect(isId(bad)).toBe(false);
+  });
+
+  it("keeps other bold text in the text", () => {
+    const log = "# Log\n\n- **Clinic merged into Landing** `ux` text here\n- **C24** `ux` real\n";
+    const out = parseChangelog(log, 5);
+    expect(out.map((d) => d.id)).toEqual([null, "C24"]);
+    expect(out[0]).toMatchObject({ title: "Clinic merged into Landing", type: "ux", text: "text here" });
+    const b = parseBacklog("## Inbox\n- **Clinic merged into Landing** `ux` text here\n");
+    expect(b.cards[0]).toMatchObject({ id: null, type: null, text: "**Clinic merged into Landing** `ux` text here" });
+  });
+
+  it("finds the next free number across both files", () => {
+    expect(nextId(duet, duetLog, "C")).toBe("C31");
+    expect(nextId(duet, duetLog, "Q")).toBe("Q15");
+    expect(nextId(duet, duetLog, "Z")).toBe("Z1");
+    expect(idInUse(duet, duetLog, "C30")).toBe(true);
+    expect(idInUse(duet, duetLog, "c28")).toBe(true);
+    expect(idInUse(duet, duetLog, "C99")).toBe(false);
+  });
+
+  it("finds a group's letter", () => {
+    const b = parseBacklog(duet);
+    expect(groupLetter(b, "Look and spacing")).toBe("U");
+    expect(groupLetter(b, "Canvas")).toBe("C");
+    expect(groupLetter(b, "Test reliability")).toBe("Q");
+    expect(groupLetter(b, "Text")).toBeNull();
+    expect(groupLetter(parseBacklog("## Open items\n- [ ] **B1** `bug` a\n- [ ] **B2** `bug` b\n- [ ] **R1** `bug` c\n"), null)).toBe("B");
+    expect(groupLetter(parseBacklog("## Open items\n- loose\n"), null)).toBeNull();
+  });
+});
+
+describe("delete, type and triage", () => {
+  it("deletes a card with its notes and nothing else", () => {
+    const src = "## Open items\n\n- [ ] **A1** `feat` one\n  - step a\n- [ ] **A2** `bug` two\n\n## Parked\n";
+    expect(deleteCard(src, byId(src, "A1"))).toBe("## Open items\n\n- [ ] **A2** `bug` two\n\n## Parked\n");
+    expect(deleteCard(deleteCard(src, byId(src, "A1")), byId(deleteCard(src, byId(src, "A1")), "A2"))).toBe("## Open items\n\n## Parked\n");
+  });
+
+  it("deletes an Inbox note and the file comes back with addToInbox", () => {
+    const out = deleteCard(duet, byText(duet, "ungroup a frame"));
+    expect(cards(out, "inbox")).toHaveLength(4);
+    keepsOrder(duet, out, [byText(duet, "ungroup a frame").raw]);
+  });
+
+  it("sets the type, keeping everything else", () => {
+    const c = byId(duet, "S15");
+    const out = setType(duet, c, "bug");
+    expect(byId(out, "S15").raw).toBe(c.raw.replace("`feat`", "`bug`"));
+    keepsOrder(duet, out, [c.raw, byId(out, "S15").raw]);
+    expect(setType(duet, c, "feat")).toBe(duet);
+    const bare = "## Open items\n- [ ] **A1** text\n";
+    expect(setType(bare, byId(bare, "A1"), "ux")).toBe("## Open items\n- [ ] **A1** `ux` text\n");
+  });
+
+  it("triages an Inbox note to the end of a group", () => {
+    const note = byText(duet, "ungroup a frame");
+    const out = triageCard(duet, note, { id: "C31", type: "feat", group: "Canvas", text: "Ungroup a frame.\nOne step." });
+    expect(cards(out, "inbox")).toHaveLength(4);
+    const c = byId(out, "C31");
+    expect(c).toMatchObject({ group: "Canvas", type: "feat", column: "open", raw: "- [ ] **C31** `feat` Ungroup a frame. One step." });
+    expect(cards(out, "open").map((x) => x.id).slice(4, 10)).toEqual(["C25", "C27", "C28", "C29", "C31", "S15"]);
+    keepsOrder(duet, out, [note.raw, c.raw]);
+  });
+
+  it("triages before a card in the same group, and ignores a card from another group", () => {
+    const note = byText(duet, "ungroup a frame");
+    const out = triageCard(duet, note, { id: "C31", type: "ux", group: "Canvas", text: "x" }, byId(duet, "C27"));
+    expect(cards(out, "open").map((x) => x.id).slice(4, 8)).toEqual(["C25", "C31", "C27", "C28"]);
+    const other = triageCard(duet, note, { id: "C31", type: "ux", group: "Canvas", text: "x" }, byId(duet, "U22"));
+    expect(cards(other, "open").map((x) => x.id).slice(4, 10)).toEqual(["C25", "C27", "C28", "C29", "C31", "S15"]);
+  });
+
+  it("keeps notes under the new item", () => {
+    const src = "## Inbox\n- rough idea\n  - detail\n\n## Open items\n- [ ] **B1** `bug` a\n";
+    const out = triageCard(src, byText(src, "rough idea"), { id: "B2", type: "feat", group: null, text: "Rough idea" });
+    expect(out).toBe("## Inbox\n\n## Open items\n- [ ] **B1** `bug` a\n- [ ] **B2** `feat` Rough idea\n  - detail\n");
+  });
+
+  it("refuses a stale or non-Inbox card", () => {
+    const note = byText(duet, "ungroup a frame");
+    expect(() => triageCard(duet.replace("ungroup", "regroup"), note, { id: "C31", type: "ux", group: "Canvas", text: "x" })).toThrow();
+    expect(() => triageCard(duet, byId(duet, "S15"), { id: "C31", type: "ux", group: "Canvas", text: "x" })).toThrow();
+  });
+});
+
+describe("triage prompt", () => {
+  it("lists the types, groups, items and recent work", () => {
+    const p = triagePrompt(parseBacklog(duet), duetLog, "make it faster");
+    expect(p).toContain("Inbox line: make it faster");
+    expect(p).toContain("**Types:**");
+    expect(p).toContain("- Canvas\n  - C25:");
+    expect(p).toContain("Recently done:\n  - Q9:");
+    expect(p).not.toContain("**C25**");
+    for (const l of p.split("\n").filter((l) => l.startsWith("  - C25"))) expect(l.length).toBeLessThan(100);
+  });
+
+  it("says so when Open has no groups", () => {
+    const p = triagePrompt(parseBacklog("## Open items\n- [ ] **B1** `bug` a\n"), null, "x");
+    expect(p).toContain("no groups, so group is null");
+    expect(p).not.toContain("Recently done");
+  });
+
+  it("reads and repairs the answer", () => {
+    const ok = parseTriage('{"type":"ux","group":"Canvas","text":" a\\nb ","letter":"C","duplicateOf":"C25"}', ["Canvas", "Text"]);
+    expect(ok).toEqual({ type: "ux", group: "Canvas", text: "a b", letter: "C", duplicateOf: "C25" });
+    const bad = parseTriage('{"type":"nope","group":"Elsewhere","text":"t","letter":"cc","duplicateOf":"hello"}', ["Canvas"]);
+    expect(bad).toEqual({ type: "feat", group: "Canvas", text: "t", letter: "X", duplicateOf: null });
+    expect(parseTriage('{"type":"bug","group":"Canvas","text":"t","letter":"B","duplicateOf":null}', []).group).toBeNull();
   });
 });

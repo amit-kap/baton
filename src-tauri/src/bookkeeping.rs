@@ -77,6 +77,21 @@ struct ParsedItem {
     text: String,
 }
 
+/// An item ID: one to three capital letters, digits, an optional lowercase letter.
+fn is_id(s: &str) -> bool {
+    let letters = s.chars().take_while(|c| c.is_ascii_uppercase()).count();
+    if !(1..=3).contains(&letters) {
+        return false;
+    }
+    let rest = &s[letters..];
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return false;
+    }
+    let tail = &rest[digits..];
+    tail.is_empty() || (tail.len() == 1 && tail.chars().all(|c| c.is_ascii_lowercase()))
+}
+
 /// `- [ ] **ID** \`type\` text`. The checkbox, ID and type are optional.
 fn parse_item(raw: &str) -> Option<ParsedItem> {
     let mut chars = raw.chars();
@@ -96,7 +111,8 @@ fn parse_item(raw: &str) -> Option<ParsedItem> {
     if let Some(r) = rest.strip_prefix("**") {
         if let Some(end) = r.find('*') {
             let after = &r[end..];
-            if end > 0 && after.starts_with("**") {
+            // Only a real ID (`U22`, `C24b`) is an ID; other bold text stays in the text.
+            if end > 0 && is_id(&r[..end]) && after.starts_with("**") {
                 let after = &after[2..];
                 let trimmed = after.trim_start();
                 if trimmed.len() < after.len() {
@@ -509,6 +525,19 @@ mod tests {
 
     fn lines(s: &str) -> Vec<&str> {
         s.split('\n').collect()
+    }
+
+    #[test]
+    fn only_real_ids_are_ids() {
+        let p = parse_item("- [ ] **U22** `bug` text").unwrap();
+        assert_eq!((p.id.as_deref(), p.item_type.as_deref(), p.text.as_str()), (Some("U22"), Some("bug"), "text"));
+        assert_eq!(parse_item("- **C24b** `ux` x").unwrap().id.as_deref(), Some("C24b"));
+        let p = parse_item("- **Clinic merged into Landing** `ux` text").unwrap();
+        assert_eq!((p.id, p.item_type), (None, None));
+        assert_eq!(p.text, "**Clinic merged into Landing** `ux` text");
+        for bad in ["**ABCD1**", "**u1**", "**U**", "**U1ab**"] {
+            assert_eq!(parse_item(&format!("- {bad} x")).unwrap().id, None, "{bad}");
+        }
     }
 
     #[test]

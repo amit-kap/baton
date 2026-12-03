@@ -196,6 +196,13 @@ async fn runner_refresh_usage(m: State<'_, Arc<Manager>>) -> Result<(), String> 
     tauri::async_runtime::spawn_blocking(move || m.poll_usage()).await.map_err(|e| e.to_string())?
 }
 
+/// Triage a raw Inbox line with one tool-less model call; off the main thread.
+#[tauri::command]
+async fn triage(m: State<'_, Arc<Manager>>, dir: String, prompt: String) -> Result<String, String> {
+    let m = m.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || m.triage(&dir, &prompt)).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     std::process::Command::new("open").arg(path).status().map(|_| ()).map_err(|e| e.to_string())
@@ -255,6 +262,7 @@ pub fn run() {
             runner_answer,
             runner_set_config,
             runner_refresh_usage,
+            triage,
             open_path
         ])
         .run(tauri::generate_context!())

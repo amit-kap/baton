@@ -12,7 +12,8 @@ export interface BoardState {
 /**
  * One project's board files. `apply` runs an edit on the latest backlog.md
  * text and writes it; writes run one at a time, and a write whose base no
- * longer matches the disk is refused and the board reloads.
+ * longer matches the disk is refused and the board reloads. Resolves true
+ * when the file was written.
  */
 export function useBoard(dir: string | null) {
   const [state, setState] = useState<BoardState>({ backlog: null, changelog: null, error: null, loading: true });
@@ -55,23 +56,25 @@ export function useBoard(dir: string | null) {
   }, [dir, load]);
 
   const apply = useCallback(
-    (edit: (src: string) => string) => {
-      if (!dir) return;
-      queue.current = queue.current.then(async () => {
+    (edit: (src: string) => string): Promise<boolean> => {
+      if (!dir) return Promise.resolve(false);
+      const run = queue.current.then(async (): Promise<boolean> => {
         const base = backlog.current;
-        if (base === null) return;
+        if (base === null) return false;
         let next: string;
         try {
           next = edit(base);
         } catch {
           toast.add({ title: "The card changed on disk", description: "Reloaded; try again." });
-          return load();
+          await load();
+          return false;
         }
-        if (next === base) return;
+        if (next === base) return false;
         try {
           await writeBacklog(dir, base, next);
           backlog.current = next;
           setState((s) => ({ ...s, backlog: next }));
+          return true;
         } catch (e) {
           const conflict = String(e).includes("conflict");
           toast.add({
@@ -79,8 +82,11 @@ export function useBoard(dir: string | null) {
             description: conflict ? "Reloaded; try again." : String(e),
           });
           await load();
+          return false;
         }
       });
+      queue.current = run;
+      return run;
     },
     [dir, load],
   );

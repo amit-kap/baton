@@ -85,3 +85,6 @@ export const runnerSetConfig = (config: Config) => invoke<void>("runner_set_conf
 export const runnerRefreshUsage = () => invoke<void>("runner_refresh_usage");
 export const openPath = (path: string) => invoke<void>("open_path", { path });
 export const onRunnerChanged = (fn: () => void): Promise<UnlistenFn> => listen("runner-changed", () => fn());
+
+/** One tool-less model call: the answer as a JSON string. */
+export const triage = (dir: string, prompt: string) => invoke<string>("triage", { dir, prompt });

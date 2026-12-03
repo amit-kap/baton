@@ -247,6 +247,26 @@ fn state_file(home: &Path, project: &str) -> PathBuf {
     home.join("projects").join(format!("{name}.json"))
 }
 
+pub const TRIAGE_SCHEMA: &str = r#"{"type":"object","properties":{"type":{"type":"string","enum":["bug","ux","feat","ax","chore"]},"group":{"type":["string","null"]},"text":{"type":"string"},"letter":{"type":"string"},"duplicateOf":{"type":["string","null"]}},"required":["type","group","text","letter","duplicateOf"]}"#;
+
+/// The answer inside `claude -p --output-format json`: `structured_output`, else `result`.
+pub fn parse_triage_output(stdout: &str) -> Result<String, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(stdout.trim()).map_err(|_| "Claude Code gave no answer".to_string())?;
+    if v["is_error"].as_bool() == Some(true) {
+        return Err(v["result"].as_str().unwrap_or("Claude Code returned an error").to_string());
+    }
+    if v["structured_output"].is_object() {
+        return Ok(v["structured_output"].to_string());
+    }
+    match v["result"].as_str() {
+        Some(r) if serde_json::from_str::<serde_json::Value>(r).map(|x| x.is_object()).unwrap_or(false) => {
+            Ok(r.to_string())
+        }
+        _ => Err("Claude Code gave no structured answer".into()),
+    }
+}
+
 impl Manager {
     pub fn new(home: PathBuf, path_env: String, notify: Box<dyn Fn() + Send + Sync>) -> Arc<Manager> {
         let mut config: Config = read_json(&home.join("config.json"));
@@ -406,6 +426,27 @@ impl Manager {
         }
         (self.notify)();
         Ok(())
+    }
+
+    /// One model call to turn a raw Inbox line into an item: no tools, JSON
+    /// out. Returns the structured answer as a JSON string.
+    pub fn triage(&self, dir: &str, prompt: &str) -> Result<String, String> {
+        if !self.config.lock().unwrap().agent_cmd.is_empty() {
+            return Err("A stand-in agent is set; triage needs Claude Code".into());
+        }
+        let mut cmd = Command::new(self.claude_path());
+        cmd.args(["-p", prompt, "--output-format", "json", "--json-schema", TRIAGE_SCHEMA])
+            .args(["--model", "sonnet", "--strict-mcp-config", "--tools", ""])
+            .env("PATH", &self.path_env)
+            .current_dir(dir)
+            .stdin(Stdio::null());
+        for (k, _) in std::env::vars() {
+            if k.starts_with("ANTHROPIC_") || k.starts_with("CLAUDE") {
+                cmd.env_remove(k);
+            }
+        }
+        let out = cmd.output().map_err(|e| format!("Could not run claude: {e}"))?;
+        parse_triage_output(&String::from_utf8_lossy(&out.stdout))
     }
 
     /// Poll usage now and every 10 minutes.
@@ -742,6 +783,26 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triage_output_is_the_structured_answer() {
+        let ok = r#"{"is_error":false,"result":"","structured_output":{"type":"bug","group":null,"text":"x","letter":"B","duplicateOf":null}}"#;
+        let got: serde_json::Value = serde_json::from_str(&parse_triage_output(ok).unwrap()).unwrap();
+        assert_eq!(got["type"], "bug");
+        let as_text = r#"{"result":"{\"type\":\"ux\"}"}"#;
+        assert_eq!(parse_triage_output(as_text).unwrap(), r#"{"type":"ux"}"#);
+        assert!(parse_triage_output(r#"{"is_error":true,"result":"Not logged in"}"#).unwrap_err().contains("Not logged in"));
+        assert!(parse_triage_output("nope").is_err());
+        assert!(serde_json::from_str::<serde_json::Value>(TRIAGE_SCHEMA).is_ok());
+    }
+
+    #[test]
+    fn triage_refuses_a_stand_in_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Manager::new(tmp.path().to_path_buf(), String::new(), Box::new(|| {}));
+        m.set_config(Config { agent_cmd: "true".into(), ..Config::default() });
+        assert!(m.triage(".", "x").unwrap_err().contains("stand-in"));
+    }
 
     #[test]
     fn rate_events_fold_into_usage() {
