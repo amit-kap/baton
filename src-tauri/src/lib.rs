@@ -1,0 +1,202 @@
+//! Baton's native side: find develop projects, read a project's board files,
+//! write `backlog.md` atomically, and tell the window when the files change.
+
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Serialize;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, State};
+
+const BOARD_FILES: [&str; 2] = ["backlog.md", "changelog.md"];
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Project {
+    pub name: String,
+    pub folder: String,
+    pub path: String,
+}
+
+#[derive(Serialize)]
+pub struct BoardFiles {
+    backlog: Option<String>,
+    changelog: Option<String>,
+}
+
+#[derive(Default)]
+struct WatchState(Mutex<Option<RecommendedWatcher>>);
+
+/// `BATON_PROJECTS_ROOT` if set (tests and fixtures), else ~/Personal/Projects.
+#[tauri::command]
+fn projects_root() -> String {
+    if let Ok(root) = std::env::var("BATON_PROJECTS_ROOT") {
+        if !root.is_empty() {
+            return root;
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    format!("{home}/Personal/Projects")
+}
+
+/// The value of `key:` in the YAML header of a concept.md, if any.
+pub fn header_field(text: &str, key: &str) -> Option<String> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim() == key {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Top-level folders of `root` whose concept.md header says `status: develop`.
+pub fn find_projects(root: &Path) -> Result<Vec<Project>, String> {
+    let entries = fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let folder = entry.file_name().to_string_lossy().to_string();
+        if !path.is_dir() || folder.starts_with('_') || folder.starts_with('.') || folder == "ideas" {
+            continue;
+        }
+        let Ok(concept) = fs::read_to_string(path.join("concept.md")) else { continue };
+        if header_field(&concept, "status").as_deref() != Some("develop") {
+            continue;
+        }
+        let name = header_field(&concept, "name").filter(|n| !n.is_empty()).unwrap_or(folder.clone());
+        out.push(Project { name, folder, path: path.to_string_lossy().to_string() });
+    }
+    out.sort_by_key(|p| p.name.to_lowercase());
+    Ok(out)
+}
+
+#[tauri::command]
+fn list_projects(root: String) -> Result<Vec<Project>, String> {
+    find_projects(Path::new(&root))
+}
+
+#[tauri::command]
+fn read_board(dir: String) -> BoardFiles {
+    let dir = PathBuf::from(dir);
+    BoardFiles {
+        backlog: fs::read_to_string(dir.join("backlog.md")).ok(),
+        changelog: fs::read_to_string(dir.join("changelog.md")).ok(),
+    }
+}
+
+/// Replace `path` with `content`, but only if it still holds `expected`.
+/// Writes a temp file beside it, syncs it, then renames it over the original,
+/// so a reader never sees half a file.
+pub fn write_if_unchanged(path: &Path, expected: &str, content: &str) -> Result<(), String> {
+    let current = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if current != expected {
+        return Err("conflict: the file changed on disk".into());
+    }
+    let dir = path.parent().ok_or("no parent folder")?;
+    let name = path.file_name().ok_or("no file name")?.to_string_lossy();
+    let tmp = dir.join(format!(".{name}.baton-tmp"));
+    let result = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        if let Ok(meta) = fs::metadata(path) {
+            fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn write_backlog(dir: String, expected: String, content: String) -> Result<(), String> {
+    write_if_unchanged(&PathBuf::from(dir).join("backlog.md"), &expected, &content)
+}
+
+/// Watch one project folder; emits `board-changed` when backlog.md or
+/// changelog.md changes. Replaces any earlier watch.
+#[tauri::command]
+fn watch_project(app: AppHandle, state: State<WatchState>, dir: String) -> Result<(), String> {
+    let watched = dir.clone();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(event) = res else { return };
+        let touches_board = event.paths.iter().any(|p| {
+            p.file_name().map(|n| BOARD_FILES.contains(&n.to_string_lossy().as_ref())).unwrap_or(false)
+        });
+        if touches_board {
+            let _ = app.emit("board-changed", &watched);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    watcher.watch(Path::new(&dir), RecursiveMode::NonRecursive).map_err(|e| e.to_string())?;
+    *state.0.lock().unwrap() = Some(watcher);
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(WatchState::default())
+        .invoke_handler(tauri::generate_handler![
+            projects_root,
+            list_projects,
+            read_board,
+            write_backlog,
+            watch_project
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Baton");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_header_fields() {
+        let text = "---\nname: Duet\nstatus: develop\n---\n# Duet\nstatus: idea\n";
+        assert_eq!(header_field(text, "status").as_deref(), Some("develop"));
+        assert_eq!(header_field(text, "name").as_deref(), Some("Duet"));
+        assert_eq!(header_field("# no header\nstatus: develop", "status"), None);
+    }
+
+    #[test]
+    fn finds_only_develop_projects() {
+        let root = tempfile::tempdir().unwrap();
+        let mk = |folder: &str, status: &str| {
+            let d = root.path().join(folder);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("concept.md"), format!("---\nname: {folder}\nstatus: {status}\n---\n")).unwrap();
+        };
+        mk("alpha", "develop");
+        mk("beta", "research");
+        mk("_old", "develop");
+        let found = find_projects(root.path()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].folder, "alpha");
+    }
+
+    #[test]
+    fn writes_atomically_and_refuses_on_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backlog.md");
+        fs::write(&path, "one\n").unwrap();
+        write_if_unchanged(&path, "one\n", "two\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two\n");
+        assert!(write_if_unchanged(&path, "one\n", "three\n").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two\n");
+        assert!(!dir.path().join(".backlog.md.baton-tmp").exists());
+    }
+}
