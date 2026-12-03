@@ -5,6 +5,8 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Inbox
 
+- always show ‘+’ button in inbox col
+
 ## Open items
 
 - [ ] **A1** `feat` Sort the projects sidebar
