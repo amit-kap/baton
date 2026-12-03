@@ -26,7 +26,6 @@ import {
 } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Spinner } from "@amit-kap/glaze/components/spinner";
-import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { toast } from "@amit-kap/glaze/components/toast";
 import { cn } from "@amit-kap/glaze/lib/utils";
 import {
@@ -144,8 +143,6 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
   const done = useMemo(() => (changelog ? parseChangelog(changelog, 20) : []), [changelog]);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState("");
   const [triages, setTriages] = useState<Record<string, Triage>>({});
   const settings = useCardModels(dir);
   const [created, remember, createdLoaded] = useCardCreated(dir);
@@ -464,15 +461,12 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
           ? { icon: Pause, text: "Not running" }
           : undefined;
 
-  const submitNew = () => {
-    const text = draft.trim();
-    if (text) {
-      const at = Math.floor(Date.now() / 1000);
-      const { title } = splitTitle(text);
-      remember({ [`note:${title.trim()}`]: at });
-      apply((src) => addToInbox(src, text));
-    }
-    setDraft("");
+  const submitNew = (title: string, body: string) => {
+    const text = body.trim() ? `${title.trim()}\n${body.trim()}` : title.trim();
+    if (!text) return;
+    const { title: t } = splitTitle(text);
+    remember({ [`note:${t.trim()}`]: Math.floor(Date.now() / 1000) });
+    apply((src) => addToInbox(src, text));
   };
 
   const doneColumn = (
@@ -511,6 +505,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
         onAnswer={onAnswer}
         onDelete={remove}
         onAccept={acceptTriage}
+        onAdd={submitNew}
       />
       <SuggestDialog
         items={suggest?.status === "ready" ? suggest.items : null}
@@ -549,7 +544,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
       >
         <ColumnHeader id={column} title={title} count={count} show={column === "open" && !!suggest}>
           {column === "inbox" && (
-            <Button variant="ghost" size="icon-sm" aria-label="Add to Inbox" onClick={() => setAdding(true)}>
+            <Button variant="ghost" size="icon-sm" aria-label="Add to Inbox" onClick={() => setDialog({ kind: "new" })}>
               <Plus />
             </Button>
           )}
@@ -560,28 +555,6 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
           )}
         </ColumnHeader>
         <div role="list" className={LIST}>
-          {column === "inbox" && adding && (
-            <Textarea
-              autoFocus
-              value={draft}
-              aria-label="New Inbox card"
-              onChange={(e) => setDraft(e.target.value)}
-              onBlur={() => {
-                submitNew();
-                setAdding(false);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  submitNew();
-                } else if (e.key === "Escape") {
-                  setDraft("");
-                  setAdding(false);
-                }
-              }}
-              className="min-h-20 shrink-0 bg-card text-sm"
-            />
-          )}
           {ls.map((lane) => {
             const laneEnd = isTarget && drop?.beforeKey === null && drop.group === lane.group;
             return (

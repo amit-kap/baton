@@ -64,7 +64,9 @@ export type DialogTarget =
       created?: number;
     }
   /** The model's proposal for an Inbox card. */
-  | { kind: "proposal"; card: Card; spot: Spot; result: TriageResult };
+  | { kind: "proposal"; card: Card; spot: Spot; result: TriageResult }
+  /** A new Inbox note. */
+  | { kind: "new" };
 
 interface Props {
   target: DialogTarget | null;
@@ -81,6 +83,8 @@ interface Props {
   onAnswer?: (id: string, answer: string) => Promise<void>;
   onDelete: (card: Card) => void;
   onAccept: (card: Card, spot: Spot, t: Triaged, setting: Setting) => void;
+  /** Adds a note to the Inbox: the title, then the body. */
+  onAdd: (title: string, body: string) => void;
 }
 
 const FIELD = "text-sm leading-6";
@@ -99,12 +103,13 @@ export function CardDialog(props: Props) {
   );
 }
 
-const targetKey = (t: DialogTarget) => (t.kind === "view" ? `view:${t.id}:${t.title}` : `${t.kind}:${t.card.key}`);
+const targetKey = (t: DialogTarget) => (t.kind === "new" ? "new" : t.kind === "view" ? `view:${t.id}:${t.title}` : `${t.kind}:${t.card.key}`);
 
 type Inner = Props & { guard: RefObject<(() => void) | null> };
 
 function Content({ target, ...rest }: Inner & { target: DialogTarget }) {
   if (target.kind === "view") return <ViewBody target={target} onClose={rest.onClose} guard={rest.guard} />;
+  if (target.kind === "new") return <NewBody onClose={rest.onClose} onAdd={rest.onAdd} guard={rest.guard} />;
   if (target.kind === "proposal") return <ProposalBody target={target} {...rest} />;
   return <EditBody target={target} {...rest} />;
 }
@@ -153,6 +158,78 @@ function Notes({ notes }: { notes: string[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+// ----- new Inbox note -----
+
+function NewBody({ onClose, onAdd, guard }: { onClose: () => void; onAdd: (title: string, body: string) => void; guard: RefObject<(() => void) | null> }) {
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [discard, setDiscard] = useState(false);
+  const dirty = !!(title.trim() || body.trim());
+  const close = () => (dirty ? setDiscard(true) : onClose());
+  guard.current = close;
+  const add = () => {
+    if (!title.trim()) return;
+    onAdd(title, body);
+    onClose();
+  };
+  return (
+    <DialogContent
+      showCloseButton={false}
+      className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-3xl"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          add();
+        }
+      }}
+    >
+      <DialogHeader className="flex-row flex-wrap items-center gap-2">
+        <DialogTitle className="sr-only">New Inbox item</DialogTitle>
+        <span className="text-sm text-muted-foreground">New item</span>
+        <span className="text-sm text-muted-foreground">Inbox</span>
+      </DialogHeader>
+      <div className="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
+        <Input
+          autoFocus
+          aria-label="Title"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          className={TITLE}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              add();
+            }
+          }}
+        />
+        <Textarea aria-label="Body" value={body} onChange={(e) => setBody(e.target.value)} className={BODY} />
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={close}>
+          Cancel
+        </Button>
+        <Button disabled={!title.trim()} onClick={add}>
+          Add
+        </Button>
+      </DialogFooter>
+      <AlertDialog open={discard} onOpenChange={setDiscard}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard this item?</AlertDialogTitle>
+            <AlertDialogDescription>What you typed will be lost.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep editing</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={onClose}>
+              Discard
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </DialogContent>
   );
 }
 
