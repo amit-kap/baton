@@ -1,3 +1,4 @@
+import { GitBranch } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { SidebarProvider } from "@amit-kap/glaze/components/sidebar";
 import { Toaster } from "@amit-kap/glaze/components/toast";
@@ -102,6 +103,12 @@ export default function App() {
           <main className="flex h-full min-w-0 flex-col">
             <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-4 px-4">
               {current && <h1 className="pointer-events-none shrink-0 text-sm font-medium">{current.name}</h1>}
+              {board.branch && board.branch !== "main" && (
+                <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                  <GitBranch size={12} aria-hidden className="shrink-0" />
+                  <span className="truncate">On {board.branch}: board edits are not on main and won't run</span>
+                </p>
+              )}
               {dir && (
                 <div className="ml-auto min-w-0">
                   <RunControls dir={dir} state={runState} />

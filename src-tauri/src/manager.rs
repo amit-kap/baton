@@ -774,7 +774,8 @@ impl Manager {
                 continue;
             }
 
-            // The top item of Open on main.
+            // The top item of Open on main, after committing board edits.
+            runner::commit_backlog(&path).map_err(|e| format!("Could not commit backlog.md: {e}"))?;
             let backlog = runner::main_backlog(&path)?;
             let Some(item) = bookkeeping::first_open_item(&backlog) else {
                 self.update(project, |s| s.message = Some("Open is empty".into()));

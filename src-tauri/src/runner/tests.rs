@@ -264,3 +264,32 @@ fn claude_cmd_carries_the_items_model_and_effort() {
     assert!(cmd.contains(" --model opus --effort high"), "{cmd}");
     assert!(claude_cmd("claude", "sonnet", "medium").contains(" --model sonnet --effort medium"));
 }
+
+#[test]
+fn commit_backlog_commits_only_backlog_and_only_on_main() {
+    let f = fixture(Some("true"), agent("true", &verdict_line("done", "x", "")));
+    fs::write(f.project.join("notes.txt"), "mine\n").unwrap();
+    fs::write(f.project.join("AGENTS.md"), "# Demo, edited\n").unwrap();
+    assert!(!commit_backlog(&f.project).unwrap(), "clean backlog: no commit");
+    fs::write(f.project.join("backlog.md"), format!("{BACKLOG}\n- added on the board\n")).unwrap();
+    assert!(commit_backlog(&f.project).unwrap());
+    assert!(main_file(&f, "backlog.md").contains("- added on the board"));
+    let status = git(&f.project, &["status", "--porcelain"]).unwrap();
+    assert!(status.contains("AGENTS.md") && status.contains("notes.txt"), "other changes left alone: {status}");
+
+    sh(&f.project, "git stash -q -u && git switch -q -c mine");
+    fs::write(f.project.join("backlog.md"), format!("{BACKLOG}\n- on another branch\n")).unwrap();
+    assert!(!commit_backlog(&f.project).unwrap(), "not on main: no commit");
+}
+
+#[test]
+fn a_board_edit_during_the_run_does_not_block_landing() {
+    // The agent stands in for Amit adding a card on the board mid-run.
+    let f = fixture(Some("true"), agent("echo hi > hello.txt && printf '\\n- typed during the run\\n' >> ../../../../demo/backlog.md", &verdict_line("done", "Added.", "")));
+    let out = run(&f, "D1").unwrap();
+    assert!(matches!(out, Outcome::Done { pushed: true, .. }), "{out:?}");
+    let main = main_file(&f, "backlog.md");
+    assert!(main.contains("- typed during the run"), "{main}");
+    assert!(!main.contains("**D1**"), "the item left Open");
+    assert!(git(&f.project, &["status", "--porcelain", "--", "backlog.md"]).unwrap().is_empty());
+}

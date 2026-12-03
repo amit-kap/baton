@@ -34,6 +34,8 @@ pub struct Project {
 pub struct BoardFiles {
     backlog: Option<String>,
     changelog: Option<String>,
+    /// The checked-out branch; None when detached or not a git folder.
+    branch: Option<String>,
 }
 
 #[derive(Default)]
@@ -114,6 +116,14 @@ fn read_board(dir: String) -> BoardFiles {
     BoardFiles {
         backlog: fs::read_to_string(dir.join("backlog.md")).ok(),
         changelog: fs::read_to_string(dir.join("changelog.md")).ok(),
+        branch: std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["symbolic-ref", "-q", "--short", "HEAD"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()),
     }
 }
 

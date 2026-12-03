@@ -294,6 +294,9 @@ pub enum PublishError {
 /// Move `main` from `old` to `commit` without touching the user's work:
 /// a fast-forward in their folder when it is on `main`, else a compare-and-swap.
 fn publish(project: &Path, old: &str, commit: &str) -> Result<(), PublishError> {
+    // Board edits made during the run would block the fast-forward: commit
+    // them first. `main` then moves, and the landing is redone on top.
+    commit_backlog(project).map_err(PublishError::Other)?;
     let main = git(project, &["rev-parse", "refs/heads/main"]).map_err(PublishError::Other)?;
     if main != old {
         return Err(PublishError::Moved);
@@ -916,6 +919,21 @@ pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
         Err(PublishError::Moved) => Err("main moved; run the item again".into()),
         Err(PublishError::Other(m)) => Err(m),
     }
+}
+
+/// When the project folder is on `main` and backlog.md has uncommitted
+/// changes (cards added or triaged on the board), commit that file alone so
+/// the runner, which reads `main`, sees them. Other changes are left as they
+/// are. True when a commit was made.
+pub fn commit_backlog(project: &Path) -> Result<bool, String> {
+    if git(project, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default() != "refs/heads/main" {
+        return Ok(false);
+    }
+    if git(project, &["status", "--porcelain", "--", "backlog.md"])?.is_empty() {
+        return Ok(false);
+    }
+    git(project, &["commit", "--quiet", "--only", "-m", "backlog (Baton)", "--", "backlog.md"])?;
+    Ok(true)
 }
 
 /// backlog.md as it is on `main`, byte for byte.

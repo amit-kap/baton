@@ -16,6 +16,7 @@ export interface Project {
 export interface BoardFiles {
   backlog: string | null;
   changelog: string | null;
+  branch: string | null;
 }
 
 export const projectsRoot = () => invoke<string>("projects_root");

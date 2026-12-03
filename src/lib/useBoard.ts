@@ -5,6 +5,7 @@ import { errorToast } from "./notify";
 export interface BoardState {
   backlog: string | null;
   changelog: string | null;
+  branch: string | null;
   error: string | null;
   loading: boolean;
 }
@@ -16,7 +17,7 @@ export interface BoardState {
  * when the file was written.
  */
 export function useBoard(dir: string | null) {
-  const [state, setState] = useState<BoardState>({ backlog: null, changelog: null, error: null, loading: true });
+  const [state, setState] = useState<BoardState>({ backlog: null, changelog: null, branch: null, error: null, loading: true });
   const backlog = useRef<string | null>(null);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
 
@@ -26,18 +27,18 @@ export function useBoard(dir: string | null) {
       const files = await readBoard(dir);
       backlog.current = files.backlog;
       setState((s) =>
-        s.backlog === files.backlog && s.changelog === files.changelog && !s.loading && !s.error
+        s.backlog === files.backlog && s.changelog === files.changelog && s.branch === files.branch && !s.loading && !s.error
           ? s
           : { ...files, error: null, loading: false },
       );
     } catch (e) {
-      setState({ backlog: null, changelog: null, error: String(e), loading: false });
+      setState({ backlog: null, changelog: null, branch: null, error: String(e), loading: false });
     }
   }, [dir]);
 
   useEffect(() => {
     if (!dir) return;
-    setState({ backlog: null, changelog: null, error: null, loading: true });
+    setState({ backlog: null, changelog: null, branch: null, error: null, loading: true });
     backlog.current = null;
     load();
     watchProject(dir).catch((e) => console.error("watch", e));
