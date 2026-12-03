@@ -182,7 +182,7 @@ pub struct ProjectState {
     pub attempts: HashMap<String, u32>,
     /// The item whose merged work waits on the user's folder.
     pub blocked_item: Option<String>,
-    /// Last thing worth telling: an error, "Open is empty", "Push failed: …".
+    /// Last thing worth telling: an error, "Push failed: …".
     pub message: Option<String>,
     /// Was running when Baton last stopped; offer to resume.
     pub resume_offer: bool,
@@ -781,7 +781,7 @@ impl Manager {
             runner::commit_backlog(&path).map_err(|e| format!("Could not commit backlog.md: {e}"))?;
             let backlog = runner::main_backlog(&path)?;
             let Some(item) = bookkeeping::first_open_item(&backlog) else {
-                self.update(project, |s| s.message = Some("Open is empty".into()));
+                self.update(project, |s| s.message = None);
                 if landed {
                     self.ship_app(project, &stop);
                 }
@@ -1106,7 +1106,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         }
         let state = m.snapshot(&[p.clone()]).projects.into_iter().next().unwrap();
         assert_eq!(state.mode, Mode::Stopped);
-        assert_eq!(state.message.as_deref(), Some("Open is empty"));
+        assert_eq!(state.message.as_deref(), None);
         assert!(project.join("A1.txt").exists() && project.join("A2.txt").exists());
         let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
         let needs = backlog.find("## Needs input").expect("Needs input section");

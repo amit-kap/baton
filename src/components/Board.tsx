@@ -568,6 +568,12 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
           )}
         </ColumnHeader>
         <div role="list" className={LIST}>
+          {count === 0 && !(isTarget && drop) && (
+            <div className="flex flex-col items-center gap-1 px-2 py-6 text-center">
+              <p className="text-sm text-muted-foreground">No items found</p>
+              {column === "inbox" && <p className="text-xs text-muted-foreground">click '+' to add an item</p>}
+            </div>
+          )}
           {ls.map((lane) => {
             const laneEnd = isTarget && drop?.beforeKey === null && drop.group === lane.group;
             return (
