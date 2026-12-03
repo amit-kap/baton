@@ -504,6 +504,16 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
         onSave={saveEdit}
         onAnswer={onAnswer}
         onDelete={remove}
+        onTriage={async (card, edit) => {
+          let target = card;
+          if (edit) {
+            const fresh = parseBacklog(saveCard(backlog, card, edit)).cards.find((c) => c.line === card.line);
+            if (!fresh) throw new Error("stale card");
+            if (!(await saveEdit(card, edit, true, null))) throw new Error("not saved");
+            target = fresh;
+          }
+          startTriage(target, { group: openGroups[0] ?? null, beforeRaw: null });
+        }}
         onAccept={acceptTriage}
         onAdd={submitNew}
       />

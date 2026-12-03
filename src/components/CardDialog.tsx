@@ -1,5 +1,5 @@
 import { useRef, useState, type RefObject } from "react";
-import { Check, Send, Trash2, X } from "lucide-react";
+import { Check, Send, Sparkles, Trash2, X } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@amit-kap/glaze/components/dialog";
 import {
@@ -82,6 +82,8 @@ interface Props {
   onSave: (card: Card, edit: CardEdit, withBody: boolean, setting: Setting | null) => Promise<boolean>;
   onAnswer?: (id: string, answer: string) => Promise<void>;
   onDelete: (card: Card) => void;
+  /** Triage an Inbox card; the dialog closes and the proposal opens when ready. `edit` carries unsaved edits, saved first. */
+  onTriage?: (card: Card, edit?: CardEdit) => Promise<void> | void;
   onAccept: (card: Card, spot: Spot, t: Triaged, setting: Setting) => void;
   /** Adds a note to the Inbox: the title, then the body. */
   onAdd: (title: string, body: string) => void;
@@ -245,6 +247,7 @@ function EditBody({
   onSave,
   onAnswer,
   onDelete,
+  onTriage,
   guard,
 }: Inner & { target: Extract<DialogTarget, { kind: "edit" }> }) {
   const { card, column } = target;
@@ -355,10 +358,31 @@ function EditBody({
         )}
       </div>
       <DialogFooter className="sm:justify-between">
-        <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={() => onDelete(card)}>
-          <Trash2 />
-          Delete
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={() => onDelete(card)}>
+            <Trash2 />
+            Delete
+          </Button>
+          {column === "inbox" && onTriage && (
+            <Button
+              variant="outline"
+              disabled={!title.trim() || saving}
+              title={dirty ? "Saves your edits, then triages" : undefined}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onTriage(card, dirty ? { title, body } : undefined);
+                  onClose();
+                } catch {
+                  setSaving(false);
+                }
+              }}
+            >
+              <Sparkles />
+              Triage
+            </Button>
+          )}
+        </div>
         <div className="flex flex-col-reverse gap-2 sm:flex-row">
           <Button variant="outline" onClick={close}>
             Cancel
