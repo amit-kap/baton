@@ -308,4 +308,14 @@ describe("triage prompt", () => {
     expect(titled).toMatchObject({ text: "Short title", body: "one\ntwo" });
     expect(parseTriage('{"type":"bug","group":"Canvas","text":"t","letter":"B","duplicateOf":null}', []).group).toBeNull();
   });
+
+  it("escapes a body line that would open a code fence", () => {
+    const src = "## Open items\n\n- [ ] **A1** `feat` One\n- [ ] **A2** `feat` Two\n";
+    const b = parseBacklog(src);
+    const out = editCard(src, b.cards[0], "One", "see:\n```ts\ncode\n~~~");
+    const after = parseBacklog(out);
+    expect(after.cards.map((c) => c.id)).toEqual(["A1", "A2"]);
+    expect(out).toContain("  \\```ts\n");
+    expect(out).toContain("  \\~~~\n");
+  });
 });

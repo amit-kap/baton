@@ -88,7 +88,6 @@ export function TriageProposal({ board, backlog, changelog, result, onAccept, on
         size="sm"
         value={text}
         aria-label="Title"
-        placeholder="Title"
         className="font-medium"
         onChange={(e) => {
           setText(e.target.value);
@@ -104,7 +103,6 @@ export function TriageProposal({ board, backlog, changelog, result, onAccept, on
       <Textarea
         value={body}
         aria-label="Body"
-        placeholder="Body"
         className="min-h-20 text-sm"
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => {

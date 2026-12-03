@@ -82,14 +82,17 @@ fn done_merges_one_commit_with_bookkeeping_and_pushes() {
     assert!(pushed, "{push_error:?}");
     // The user's folder was fast-forwarded: the file is there.
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "hi\n");
-    let subject = git(&f.project, &["log", "-1", "--format=%s%n%b"]).unwrap();
+    let subject = git(&f.project, &["log", "-1", "--format=%s%n%b", "main~1"]).unwrap();
     assert!(subject.starts_with("D1: Added hello.txt."), "{subject}");
     assert!(subject.contains("Baton-Item: D1"));
-    assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "2");
+    // The work commit, then the bookkeeping commit.
+    assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "3");
+    let work = git(&f.project, &["rev-parse", "--short", "main~1"]).unwrap();
+    assert_eq!(git(&f.project, &["diff", "--name-only", "main~1", "main"]).unwrap(), "backlog.md\nchangelog.md\nconcept.md");
     let backlog = main_file(&f, "backlog.md");
     assert!(!backlog.contains("**D1**"));
     assert_eq!(backlog, BACKLOG.replace("- [ ] **D1** `feat` Write hello.txt.\n", ""));
-    assert!(main_file(&f, "changelog.md").contains("- **D1** `feat` Write hello.txt.\n- **D0**"));
+    assert!(main_file(&f, "changelog.md").contains(&format!("- **D1** `feat` Write hello.txt. {work}\n- **D0**")));
     assert!(main_file(&f, "concept.md").contains("open: 1\n"));
     assert!(landed(&f.project, "D1"));
     // Pushed, and cleaned up.
@@ -167,7 +170,7 @@ fn origin_ahead_is_pulled_first() {
     sh(&other, "git config user.name O && git config user.email o@e && echo x > other.txt && git add -A && git commit -qm other && git push -q origin main");
     assert!(matches!(run(&f, "D1").unwrap(), Outcome::Done { pushed: true, .. }));
     assert!(f.project.join("other.txt").exists());
-    assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "3");
+    assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "4");
 }
 
 #[test]
@@ -237,4 +240,20 @@ fn real_agent_lands_a_card() {
     eprintln!("{}", main_file(&f, "changelog.md"));
     assert!(matches!(out, Outcome::Done { pushed: true, .. }), "{out:?}");
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap().trim(), "hi");
+}
+
+#[test]
+fn main_moving_during_verify_redoes_bookkeeping_once() {
+    // The first verify commits to the user's main (from the worktree: ../../../../demo),
+    // so publishing finds main moved and lands on a second round.
+    let verify = "test -f ../../../../moved || (touch ../../../../moved && cd ../../../../demo && echo y > y.txt && git add y.txt && git -c user.name=O -c user.email=o@e commit -qm y)";
+    let f = fixture(Some(verify), agent("echo hi > hello.txt", &verdict_line("done", "Added hello.txt.", "")));
+    let out = run(&f, "D1").unwrap();
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "4", "init, y, work, bookkeeping");
+    let work = git(&f.project, &["rev-parse", "--short", "main~1"]).unwrap();
+    let log = main_file(&f, "changelog.md");
+    assert_eq!(log.matches("**D1**").count(), 1, "{log}");
+    assert!(log.contains(&format!("- **D1** `feat` Write hello.txt. {work}\n")), "{log}");
+    assert!(!main_file(&f, "backlog.md").contains("**D1**"));
 }

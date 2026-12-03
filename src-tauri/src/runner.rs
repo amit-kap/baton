@@ -797,8 +797,10 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
             return to_needs_input(project, &p, id, "The work conflicts with newer changes on main.");
         }
 
-        // Bookkeeping, inside the same commit.
+        // Bookkeeping, as a second commit: the changelog line names the work commit's hash.
         say(r, "bookkeeping", "");
+        let work = git(&p.worktree, &["rev-parse", "HEAD"])?;
+        let short = git(&p.worktree, &["rev-parse", "--short", "HEAD"])?;
         let backlog_path = p.worktree.join("backlog.md");
         let backlog = fs::read_to_string(&backlog_path).map_err(|e| e.to_string())?;
         let backlog = bookkeeping::remove_item(&backlog, id)?;
@@ -806,8 +808,8 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
         let changelog_path = p.worktree.join("changelog.md");
         if let Ok(log) = fs::read_to_string(&changelog_path) {
             let ty = item.item_type.as_deref().map(|t| format!(" `{t}`")).unwrap_or_default();
-            // The changelog line is the item's title; the summary goes in the commit message.
-            let line = format!("- **{}**{ty} {}", item.id, item.text.trim());
+            // The item's title and the work commit; the summary goes in the commit message.
+            let line = format!("- **{}**{ty} {} {short}", item.id, sentence(&item.text));
             fs::write(&changelog_path, bookkeeping::add_changelog_line(&log, &line)).map_err(|e| e.to_string())?;
         }
         let concept_path = p.worktree.join("concept.md");
@@ -817,8 +819,9 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
             fs::write(&concept_path, c).map_err(|e| e.to_string())?;
         }
         git(&p.worktree, &["add", "-A"])?;
+        let message = format!("{id}: changelog and backlog (Baton)\n\nBaton-Item: {id}\nBaton-Run: {run_id}");
         let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
-        args.extend(["commit", "--quiet", "--no-verify", "--amend", "--no-edit"]);
+        args.extend(["commit", "--quiet", "--no-verify", "-m", &message]);
         git(&p.worktree, &args)?;
 
         // The guard.
@@ -871,8 +874,8 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
             }
             Err(PublishError::Moved) => {
                 say(r, "rebase", &format!("main moved, round {}", round + 2));
-                // Undo the bookkeeping so the next round redoes it on the new main.
-                git(&p.worktree, &["reset", "--quiet", "--hard", "HEAD"])?;
+                // Drop the bookkeeping commit so the next round redoes it on the new main.
+                git(&p.worktree, &["reset", "--quiet", "--hard", &work])?;
                 continue;
             }
             Err(PublishError::Blocked(m)) => {
@@ -939,6 +942,12 @@ pub fn cleanup_after_crash(project: &Path, id: &str) -> Result<(), String> {
 }
 
 /// Whether `main` already has a commit for this item (recovery).
+/// A title as a sentence for the changelog: trimmed, ending in a full stop.
+fn sentence(title: &str) -> String {
+    let t = title.trim();
+    if t.ends_with(['.', '!', '?']) { t.to_string() } else { format!("{t}.") }
+}
+
 pub fn landed(project: &Path, id: &str) -> bool {
     git(project, &["log", "main", "-n", "200", "--format=%(trailers:key=Baton-Item,valueonly)"])
         .map(|out| out.lines().any(|l| l.trim().eq_ignore_ascii_case(id)))

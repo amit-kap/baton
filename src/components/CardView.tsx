@@ -144,7 +144,6 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
             size="sm"
             value={draft}
             aria-label="Title"
-            placeholder="Title"
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => editKeys(e, true)}
             className="font-medium"
@@ -152,7 +151,6 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
           <Textarea
             value={bodyDraft}
             aria-label="Body"
-            placeholder="Body"
             onChange={(e) => setBodyDraft(e.target.value)}
             onKeyDown={(e) => editKeys(e, false)}
             className="min-h-24 text-sm"

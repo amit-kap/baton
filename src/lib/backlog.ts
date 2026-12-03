@@ -115,7 +115,9 @@ function bodyLines(body: string, indent = "  "): string[] {
   return body
     .split(/\r?\n/)
     .filter((l) => l.trim() !== "")
-    .map((l) => indent + l.trimEnd());
+    // A line opening with ``` or ~~~ would start a code fence and hide every
+    // card below it, so its first mark is escaped.
+    .map((l) => indent + l.trimEnd().replace(/^(\s*)(`|~)(?=\2\2)/, "$1\\$2"));
 }
 
 function splitLines(src: string): { lines: string[]; eol: string } {
