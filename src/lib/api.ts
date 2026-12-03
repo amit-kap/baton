@@ -12,6 +12,8 @@ export interface Project {
   next: string | null;
   open: string | null;
   updated: string | null;
+  /** When `origin/main` last moved (a push), unix seconds. */
+  pushed: number | null;
 }
 
 export interface BoardFiles {

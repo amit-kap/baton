@@ -30,6 +30,26 @@ pub struct Project {
     pub next: Option<String>,
     pub open: Option<String>,
     pub updated: Option<String>,
+    /// When `origin/main` last moved here (a push, or a fetch of one), unix seconds.
+    pub pushed: Option<i64>,
+}
+
+/// When `origin/main` last moved: its reflog's newest time, else the time of
+/// the commit it points at. None when there is no remote `main`.
+pub fn last_pushed(project: &Path) -> Option<i64> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(project)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    git(&["reflog", "show", "--date=unix", "-n1", "--format=%gd", "refs/remotes/origin/main"])
+        .and_then(|r| r.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok())
+        .or_else(|| git(&["log", "-1", "--format=%ct", "refs/remotes/origin/main"])?.parse().ok())
 }
 
 #[derive(Serialize)]
@@ -102,6 +122,7 @@ pub fn find_projects(root: &Path) -> Result<Vec<Project>, String> {
             next: field("next"),
             open: field("open"),
             updated: field("updated"),
+            pushed: last_pushed(&path),
         });
     }
     out.sort_by_key(|p| p.name.to_lowercase());

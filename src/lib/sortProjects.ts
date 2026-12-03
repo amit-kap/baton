@@ -22,11 +22,11 @@ const statusRank = (p: Project) => {
   return i === -1 ? STATUS_ORDER.length : i;
 };
 
-/** A sorted copy; ties fall back to A-Z. Updated and open sort high to low. */
+/** A sorted copy; ties fall back to A-Z. Last updated (the latest push) and open sort high to low. */
 export function sortProjects(projects: Project[], key: SortKey): Project[] {
   const cmp: Record<SortKey, (a: Project, b: Project) => number> = {
     az: () => 0,
-    updated: (a, b) => (b.updated ?? "").localeCompare(a.updated ?? ""),
+    updated: (a, b) => (b.pushed ?? 0) - (a.pushed ?? 0),
     open: (a, b) => openCount(b) - openCount(a),
     status: (a, b) => statusRank(a) - statusRank(b),
   };
