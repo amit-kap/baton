@@ -28,7 +28,13 @@ describe("sortProjects", () => {
   it("A-Z ignores case", () => expect(names("az")).toEqual(["Alpha", "beta", "delta", "gamma"]));
   it("updated: latest push first, never pushed last", () => expect(names("updated")).toEqual(["Alpha", "delta", "beta", "gamma"]));
   it("open: most first", () => expect(names("open")).toEqual(["Alpha", "beta", "delta", "gamma"]));
-  it("status: kickoff, build, iterate, then others", () => expect(names("status")).toEqual(["delta", "beta", "Alpha", "gamma"]));
+  it("status: active, then blocked, then paused", () =>
+    expect(sortProjects(list, "status", { "/gamma": "running", "/delta": "blocked", "/beta": "waitingLimit" }).map((x) => x.name)).toEqual([
+      "beta",
+      "gamma",
+      "delta",
+      "Alpha",
+    ]));
   it("does not change the input", () => {
     sortProjects(list, "open");
     expect(list[0].name).toBe("beta");

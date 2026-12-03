@@ -46,7 +46,7 @@ const DOT: Record<ProjectState["mode"], StatusDotState> = {
 
 export function ProjectList({ projects, selected, onSelect, states, footer }: Props) {
   const [sort, setSort] = useState<SortKey>(savedSort);
-  const sorted = sortProjects(projects, sort);
+  const sorted = sortProjects(projects, sort, Object.fromEntries(Object.entries(states).map(([k, s]) => [k, s.mode])));
   return (
     <Sidebar collapsible="none" className="h-full w-full">
       <div data-tauri-drag-region className="h-12 shrink-0" />
