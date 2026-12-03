@@ -7,6 +7,5 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-
 ## Parked
 - Replace `map.html`: ideas, research and develop in one app. After v0.3.
