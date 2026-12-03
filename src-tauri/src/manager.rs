@@ -436,7 +436,7 @@ impl Manager {
         }
         let mut cmd = Command::new(self.claude_path());
         cmd.args(["-p", prompt, "--output-format", "json", "--json-schema", TRIAGE_SCHEMA])
-            .args(["--model", "sonnet", "--strict-mcp-config", "--tools", ""])
+            .args(["--model", "haiku", "--strict-mcp-config", "--tools", ""])
             .env("PATH", &self.path_env)
             .current_dir(dir)
             .stdin(Stdio::null());
