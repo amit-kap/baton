@@ -721,6 +721,8 @@ impl Manager {
     fn project_loop(&self, project: &str) -> Result<(), String> {
         let path = PathBuf::from(project);
         let (pause, stop) = self.flags(project);
+        // Something landed in this run: the app is rebuilt when Open empties.
+        let mut landed = false;
 
         // Merged work that waited on the folder goes first.
         if let Some(id) = self.with_live(project, |l| l.state.blocked_item.clone()) {
@@ -733,6 +735,7 @@ impl Manager {
                     return Ok(());
                 }
                 Ok(Outcome::Done { push_error, .. }) => {
+                    landed = true;
                     self.update(project, |s| s.blocked_item = None);
                     if let Some(e) = push_error {
                         return Err(format!("Push failed: {e}"));
@@ -779,6 +782,9 @@ impl Manager {
             let backlog = runner::main_backlog(&path)?;
             let Some(item) = bookkeeping::first_open_item(&backlog) else {
                 self.update(project, |s| s.message = Some("Open is empty".into()));
+                if landed {
+                    self.ship_app(project, &stop);
+                }
                 return Ok(());
             };
 
@@ -815,6 +821,7 @@ impl Manager {
             match outcome {
                 Err(e) => return Err(format!("{}: {e}", item.id)),
                 Ok(Outcome::Done { push_error, .. }) => {
+                    landed = true;
                     self.update(project, |s| {
                         s.attempts.remove(&item.id);
                     });
@@ -867,6 +874,50 @@ impl Manager {
         })?;
         (self.notify)();
         Ok(())
+    }
+
+    /// Rebuild a `platform: macos` project's app (ship.rs) and say how it went.
+    /// For Baton itself: wait until no other project is busy, then restart.
+    fn ship_app(&self, project: &str, stop: &AtomicBool) {
+        let path = PathBuf::from(project);
+        if crate::ship::platform(&path).as_deref() != Some("macos") {
+            return;
+        }
+        self.update(project, |s| s.message = Some("Building the app".into()));
+        let settings = self.settings_for(project, "");
+        let log = self.home.join("runs").join(runner::project_name(&path)).join("build.log");
+        let _ = fs::create_dir_all(log.parent().unwrap());
+        let shipped = match crate::ship::ship(&settings, &path, &log) {
+            Ok(s) => s,
+            Err(e) => return self.update(project, |s| s.message = Some(format!("App build failed: {e}"))),
+        };
+        let Some(app) = shipped.restart_self else {
+            let msg = if shipped.reopened {
+                format!("{} updated and reopened", shipped.name)
+            } else {
+                let at = shipped.places.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+                format!("{} updated: {at}", shipped.name)
+            };
+            return self.update(project, |s| s.message = Some(msg));
+        };
+        while self.others_busy(project) {
+            if stop.load(Ordering::SeqCst) {
+                return self.update(project, |s| s.message = Some("Baton is updated: quit and reopen it to use it".into()));
+            }
+            self.update(project, |s| s.message = Some("Baton is updated: restarting when other projects finish".into()));
+            std::thread::sleep(Duration::from_secs(10));
+        }
+        self.update(project, |s| {
+            s.mode = Mode::Stopped;
+            s.current = None;
+            s.message = Some("Updated".into());
+        });
+        crate::ship::restart_self(&app);
+    }
+
+    /// Another project is running, pausing or waiting.
+    fn others_busy(&self, project: &str) -> bool {
+        self.projects.lock().unwrap().iter().any(|(p, l)| p != project && !matches!(l.state.mode, Mode::Stopped | Mode::Blocked))
     }
 
     pub fn is_running(&self, project: &str) -> bool {

@@ -148,6 +148,11 @@ fn base_command(path_env: &str, program: &str) -> Command {
     c
 }
 
+/// `git` for other modules (ship).
+pub(crate) fn git_run(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git(dir, args)
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
@@ -174,7 +179,7 @@ fn git_ok(dir: &Path, args: &[&str]) -> bool {
 }
 
 /// Run `cmd` through `sh -c` in `dir`, output appended to `log`, killed after `timeout`.
-fn sh_logged(s: &Settings, dir: &Path, cmd: &str, log: &Path, timeout: Duration) -> Result<(), String> {
+pub(crate) fn sh_logged(s: &Settings, dir: &Path, cmd: &str, log: &Path, timeout: Duration) -> Result<(), String> {
     let file = fs::OpenOptions::new().create(true).append(true).open(log).map_err(|e| e.to_string())?;
     let mut child = base_command(&s.path_env, "/bin/sh")
         .args(["-c", cmd])
@@ -213,7 +218,7 @@ fn kill_group(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn tail(path: &Path, lines: usize) -> String {
+pub(crate) fn tail(path: &Path, lines: usize) -> String {
     let text = fs::read_to_string(path).unwrap_or_default();
     let all: Vec<&str> = text.lines().collect();
     all[all.len().saturating_sub(lines)..].join("\n")
@@ -247,7 +252,7 @@ pub fn verify_command(project: &Path) -> Option<String> {
     })
 }
 
-fn install_command(dir: &Path) -> Option<&'static str> {
+pub(crate) fn install_command(dir: &Path) -> Option<&'static str> {
     if dir.join("pnpm-lock.yaml").exists() {
         Some("pnpm install --frozen-lockfile --prefer-offline")
     } else if dir.join("package-lock.json").exists() {
@@ -259,11 +264,11 @@ fn install_command(dir: &Path) -> Option<&'static str> {
 
 const LOCKFILES: [&str; 2] = ["pnpm-lock.yaml", "package-lock.json"];
 
-fn project_name(project: &Path) -> String {
+pub(crate) fn project_name(project: &Path) -> String {
     project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
-fn worktree_root(project: &Path) -> PathBuf {
+pub(crate) fn worktree_root(project: &Path) -> PathBuf {
     let root = project.parent().unwrap_or(project);
     root.join(".baton").join("worktrees").join(project_name(project))
 }
@@ -397,6 +402,39 @@ pub struct AgentResult {
 }
 
 /// Read one stream-json event line into what the runner cares about.
+/// What the agent is doing, from one stream-json line: its latest tool call
+/// in a few words ("Editing Board.tsx", "Running npm test").
+pub fn activity(line: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v["type"] != "assistant" {
+        return None;
+    }
+    let tool = v["message"]["content"].as_array()?.iter().rev().find(|c| c["type"] == "tool_use")?;
+    let input = &tool["input"];
+    let file = || {
+        input["file_path"].as_str().or(input["notebook_path"].as_str()).map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
+    };
+    let short = |s: &str| {
+        let s = s.lines().next().unwrap_or("").trim();
+        if s.chars().count() > 60 { format!("{}…", s.chars().take(59).collect::<String>()) } else { s.to_string() }
+    };
+    let name = tool["name"].as_str()?;
+    Some(match name {
+        "Edit" | "MultiEdit" | "NotebookEdit" => format!("Editing {}", file()?),
+        "Write" => format!("Writing {}", file()?),
+        "Read" => format!("Reading {}", file()?),
+        "Bash" => match input["description"].as_str().filter(|d| !d.trim().is_empty()) {
+            Some(d) => short(d),
+            None => format!("Running {}", short(input["command"].as_str()?)),
+        },
+        "Grep" | "Glob" => format!("Searching for {}", short(input["pattern"].as_str()?)),
+        "TodoWrite" => "Updating its to-do list".into(),
+        "Task" | "Agent" => "Starting a helper agent".into(),
+        "WebFetch" | "WebSearch" => "Looking something up online".into(),
+        other => other.to_string(),
+    })
+}
+
 pub fn read_event(line: &str, out: &mut AgentResult, usage: &mut dyn FnMut(&serde_json::Value)) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
     match v["type"].as_str() {
@@ -436,7 +474,9 @@ fn run_agent(
     events: &Path,
     stop: &dyn Fn() -> bool,
     usage: &mut dyn FnMut(&serde_json::Value),
+    progress: &mut dyn FnMut(&str, &str),
 ) -> Result<AgentResult, String> {
+    let mut doing = String::new();
     let mut child = base_command(&s.path_env, "/bin/sh")
         .args(["-c", &s.agent_cmd])
         .current_dir(dir)
@@ -477,6 +517,10 @@ fn run_agent(
         while let Ok(line) = rx.try_recv() {
             let _ = writeln!(log, "{line}");
             read_event(&line, &mut result, usage);
+            if let Some(now) = activity(&line).filter(|a| *a != doing) {
+                progress("agent", &now);
+                doing = now;
+            }
         }
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
             // Drain what is left.
@@ -766,7 +810,7 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
     let prompt = prompt_for(&item, &verify, r.attempt, &previous);
     let _ = fs::write(p.run_dir.join("prompt.md"), &prompt);
     say(r, "agent", "");
-    let result = run_agent(s, &p.worktree, &prompt, &p.run_dir.join("events.ndjson"), r.stop, r.usage);
+    let result = run_agent(s, &p.worktree, &prompt, &p.run_dir.join("events.ndjson"), r.stop, r.usage, &mut *r.progress);
     let result = match result {
         Ok(res) => res,
         Err(why) => {

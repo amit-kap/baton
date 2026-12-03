@@ -133,6 +133,7 @@ export default function App() {
                 dir={dir ?? ""}
                 onStopNow={() => dir && runnerStop(dir).catch((e) => errorToast("Could not stop", e))}
                 liveId={runState?.current?.itemId ?? null}
+                liveRun={runState?.current ?? null}
                 onAnswer={answer}
               />
             )}

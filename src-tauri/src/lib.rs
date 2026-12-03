@@ -3,6 +3,7 @@
 
 mod bookkeeping;
 mod created;
+mod ship;
 pub mod manager;
 pub mod runner;
 

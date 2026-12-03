@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import { StatusDot } from "@amit-kap/glaze/components/status-dot";
 import { cn } from "@amit-kap/glaze/lib/utils";
@@ -25,6 +25,8 @@ interface Props {
   busy?: boolean;
   /** "Sonnet · medium"; fainter when it is the default. */
   model?: { label: string; explicit: boolean };
+  /** Running now: what it is doing, and since when (unix seconds). */
+  activity?: { text: string; since: number };
   /** When the card was created, already formatted. */
   created?: string;
   /** One muted line under the text. */
@@ -43,7 +45,7 @@ interface Props {
 /** Strip Markdown emphasis and code ticks for display only; the file keeps them. */
 const plain = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
 
-export function CardView({ id, type, title, text, body = "", checked, notes = [], readOnly, live, dragging, busy, model, created, marker, menu, onDelete, onOpen, onDragStart, onDragEnd, onDragOver, children }: Props) {
+export function CardView({ id, type, title, text, body = "", checked, notes = [], readOnly, live, dragging, busy, model, created, activity, marker, menu, onDelete, onOpen, onDragStart, onDragEnd, onDragOver, children }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
@@ -120,6 +122,12 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
           {marker.text}
         </p>
       )}
+      {activity && (
+        <p className="flex gap-2 text-xs text-muted-foreground">
+          <span className="line-clamp-2 min-w-0 break-words" title={activity.text}>{activity.text}</span>
+          <Elapsed since={activity.since} />
+        </p>
+      )}
       {(model || created) && (
         <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
           {model && <span className={cn("min-w-0 truncate", !model.explicit && "text-muted-foreground/60")}>{model.label}</span>}
@@ -130,4 +138,16 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
       {entries.length > 0 && <CardMenuButton entries={entries} open={menuOpen} onOpenChange={setMenuOpen} />}
     </div>
   );
+}
+
+/** Time since `since` (unix seconds): "<1 min", "12 min", "1 h 5 min"; ticks every 15 seconds. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, []);
+  const min = Math.max(0, Math.floor((now / 1000 - since) / 60));
+  const text = min < 1 ? "<1 min" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+  return <span className="ml-auto shrink-0 tabular-nums">{text}</span>;
 }

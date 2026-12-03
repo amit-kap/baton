@@ -12,7 +12,7 @@ export const MODE_LABEL: Record<ProjectState["mode"], string> = {
   blocked: "Blocked",
 };
 
-const PHASE_LABEL: Record<string, string> = {
+export const PHASE_LABEL: Record<string, string> = {
   start: "Starting",
   sync: "Pulling main",
   worktree: "Preparing worktree",

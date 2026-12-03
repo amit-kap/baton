@@ -266,6 +266,16 @@ fn claude_cmd_carries_the_items_model_and_effort() {
 }
 
 #[test]
+fn activity_names_the_latest_tool_call() {
+    let ev = |tool: &str| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"x"}},{tool}]}}}}"#);
+    assert_eq!(activity(&ev(r#"{"type":"tool_use","name":"Edit","input":{"file_path":"/a/src/Board.tsx"}}"#)).as_deref(), Some("Editing Board.tsx"));
+    assert_eq!(activity(&ev(r#"{"type":"tool_use","name":"Bash","input":{"command":"npm test","description":"Run the tests"}}"#)).as_deref(), Some("Run the tests"));
+    assert_eq!(activity(&ev(r#"{"type":"tool_use","name":"Bash","input":{"command":"npm test\nmore"}}"#)).as_deref(), Some("Running npm test"));
+    assert_eq!(activity(r#"{"type":"user","message":{}}"#), None);
+    assert_eq!(activity(&ev(r#"{"type":"text","text":"y"}"#)), None);
+}
+
+#[test]
 fn the_agent_may_run_every_program_in_verify() {
     let v = "npm test && npm run build && cargo test --manifest-path src-tauri/Cargo.toml";
     assert_eq!(verify_tools(v), ["Bash(npm *)", "Bash(npm)", "Bash(cargo *)", "Bash(cargo)"]);

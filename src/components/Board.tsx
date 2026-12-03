@@ -58,7 +58,8 @@ import {
   formatCreated,
   splitTitle,
 } from "../lib/backlog";
-import { openPath, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
+import { PHASE_LABEL } from "./RunControls";
+import { openPath, type Current, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
 import { useCardModels } from "../lib/useCardModels";
 import { useCardCreated } from "../lib/useCardCreated";
 import { CardView } from "./CardView";
@@ -78,6 +79,8 @@ interface Props {
   onStopNow?: () => void;
   /** The item the runner is working on: shown in WIP, fixed in place. */
   liveId?: string | null;
+  /** The live item's step, what the agent is doing, and when it started. */
+  liveRun?: Current | null;
   onAnswer?: (id: string, answer: string) => Promise<void>;
 }
 
@@ -138,7 +141,7 @@ function ColumnHeader({ id, title, count, show, children }: { id: HeaderId; titl
 
 const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-primary" />;
 
-export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null, onAnswer }: Props) {
+export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null, liveRun = null, onAnswer }: Props) {
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
   const done = useMemo(() => (changelog ? parseChangelog(changelog, 20) : []), [changelog]);
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -597,6 +600,11 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                         live={live}
                         model={card.id ? (({ model, effort, explicit }) => ({ label: settingLabel(model, effort), explicit }))(settingFor(settings, card.id)) : undefined}
                         created={createdText(cardKey(card))}
+                        activity={
+                          live && liveRun
+                            ? { text: liveRun.phase === "agent" && liveRun.detail ? liveRun.detail : PHASE_LABEL[liveRun.phase] ?? liveRun.phase, since: liveRun.startedAt }
+                            : undefined
+                        }
                         busy={!!tri}
                         marker={marker(card, column, live)}
                         menu={menuFor(card, column, live)}
