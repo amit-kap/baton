@@ -7,11 +7,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **X1** `ux` Remove Open label and add empty-column placeholders
-  Remove the 'open is empty' label next to the start button.
-  Show 'No items found' in each column that has zero items, so an empty column is clear.
-  In the Inbox column, add a secondary title: 'click '+' to add an item'.
-
 ## Needs input
 
 ## Parked
