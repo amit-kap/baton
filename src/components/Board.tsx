@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Plus, Send } from "lucide-react";
+import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, Plus, Send, type LucideIcon } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { cn } from "@amit-kap/glaze/lib/utils";
@@ -72,17 +72,36 @@ interface Lane {
   cards: Card[];
 }
 
-function ColumnHeader({ title, count, children }: { title: string; count: number; children?: React.ReactNode }) {
+type HeaderId = ColumnId | "done";
+
+const STATUS: Record<HeaderId, { icon: LucideIcon; tint: string }> = {
+  inbox: { icon: CircleDashed, tint: "text-muted-foreground" },
+  open: { icon: Circle, tint: "text-muted-foreground" },
+  wip: { icon: CircleDot, tint: "text-severity-medium" },
+  done: { icon: CircleCheck, tint: "text-primary/70" },
+  needs: { icon: CircleAlert, tint: "text-destructive" },
+};
+
+const COLUMN = "flex min-w-44 flex-1 basis-0 flex-col rounded-lg bg-muted/40 transition-colors";
+const LIST = "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2 pt-0 [scrollbar-width:thin]";
+
+function ColumnHeader({ id, title, count, children }: { id: HeaderId; title: string; count: number; children?: React.ReactNode }) {
+  const { icon: Icon, tint } = STATUS[id];
   return (
-    <div className="flex h-8 shrink-0 items-center gap-2 px-1">
+    <div className="group/header flex h-10 shrink-0 items-center gap-2 pl-3 pr-2">
+      <Icon size={14} aria-hidden className={cn("shrink-0", tint)} />
       <h2 className="text-sm font-medium">{title}</h2>
       <span className="text-sm text-muted-foreground tabular-nums">{count}</span>
-      <div className="ml-auto">{children}</div>
+      {children && (
+        <div className="ml-auto opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100">
+          {children}
+        </div>
+      )}
     </div>
   );
 }
 
-const Indicator = () => <div className="h-0.5 shrink-0 rounded-full bg-primary" />;
+const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-primary" />;
 
 export function Board({ backlog, changelog, apply, liveId = null, onAnswer }: Props) {
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
@@ -140,9 +159,9 @@ export function Board({ backlog, changelog, apply, liveId = null, onAnswer }: Pr
   };
 
   const doneColumn = (
-    <section key="done" aria-label="Done" className="flex min-w-44 flex-1 basis-0 flex-col gap-2">
-      <ColumnHeader title="Done" count={done.length} />
-      <div role="list" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
+    <section key="done" aria-label="Done" className={COLUMN}>
+      <ColumnHeader id="done" title="Done" count={done.length} />
+      <div role="list" className={LIST}>
         {done.map((d) => (
           <CardView key={d.key} id={d.id} type={d.type} text={d.text} readOnly />
         ))}
@@ -151,7 +170,7 @@ export function Board({ backlog, changelog, apply, liveId = null, onAnswer }: Pr
   );
 
   return (
-    <div className="flex min-h-0 flex-1 gap-4 overflow-x-auto px-4 pb-4">
+    <div className="flex min-h-0 flex-1 gap-2 overflow-x-auto px-4 pb-4">
       {COLUMNS.map(({ id: column, title }) => [column === "needs" && doneColumn, renderColumn(column, title)])}
     </div>
   );
@@ -164,7 +183,7 @@ export function Board({ backlog, changelog, apply, liveId = null, onAnswer }: Pr
       <section
         key={column}
         aria-label={title}
-        className="flex min-w-44 flex-1 basis-0 flex-col gap-2"
+        className={cn(COLUMN, dragKey && "bg-muted/60", isTarget && "bg-muted")}
         onDragOver={(e) => {
           if (!dragKey) return;
           e.preventDefault();
@@ -175,21 +194,14 @@ export function Board({ backlog, changelog, apply, liveId = null, onAnswer }: Pr
           commitDrop();
         }}
       >
-        <ColumnHeader title={title} count={count}>
+        <ColumnHeader id={column} title={title} count={count}>
           {column === "inbox" && (
             <Button variant="ghost" size="icon-sm" aria-label="Add to Inbox" onClick={() => setAdding(true)}>
               <Plus />
             </Button>
           )}
         </ColumnHeader>
-        <div
-          role="list"
-          className={cn(
-            "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded-xl p-1",
-            dragKey && "bg-[var(--sunken)]",
-            isTarget && "outline outline-1 outline-border",
-          )}
-        >
+        <div role="list" className={LIST}>
           {column === "inbox" && adding && (
             <Textarea
               autoFocus
@@ -209,7 +221,7 @@ export function Board({ backlog, changelog, apply, liveId = null, onAnswer }: Pr
                   setAdding(false);
                 }
               }}
-              className="min-h-20 shrink-0 text-sm"
+              className="min-h-20 shrink-0 bg-card text-sm"
             />
           )}
           {ls.map((lane) => {
@@ -226,7 +238,7 @@ export function Board({ backlog, changelog, apply, liveId = null, onAnswer }: Pr
                 }}
               >
                 {lane.group && (
-                  <h3 className="px-1 pt-2 text-xs font-medium text-muted-foreground">{lane.group}</h3>
+                  <h3 className="truncate px-1 pt-2 text-xs font-medium text-muted-foreground">{lane.group}</h3>
                 )}
                 {lane.cards.map((card, i) => (
                   <div key={card.key} className="flex flex-col gap-2">

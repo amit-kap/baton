@@ -8,9 +8,9 @@ function Bar({ name, w }: { name: string; w: Window }) {
   const now = Date.now() / 1000;
   const known = w.pct !== null && (w.resetsAt === null || w.resetsAt > now);
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-2">
       <div className="flex text-xs">
-        <span>{name}</span>
+        <span className="text-muted-foreground">{name}</span>
         <span className="ml-auto text-muted-foreground tabular-nums">
           {known ? `${Math.round(w.pct!)}%` : "unknown"}
           {known && w.resetsAt ? ` · resets ${time(w.resetsAt)}` : ""}
@@ -24,13 +24,13 @@ function Bar({ name, w }: { name: string; w: Window }) {
 /** Plan usage, never guessed, and how many projects may run at once. */
 export function UsagePanel({ usage, config }: { usage: Usage; config: Config }) {
   return (
-    <div className="flex flex-col gap-3 border-t border-border p-4">
+    <div className="flex flex-col gap-3 border-t border-border p-3">
       <Bar name="5-hour" w={usage.fiveHour} />
       <Bar name="Weekly" w={usage.sevenDay} />
       <span className="text-xs text-muted-foreground">
         {usage.asOf ? `As of ${time(usage.asOf)} · ${usage.source}` : "No usage seen yet"}
       </span>
-      <label className="flex items-center gap-2 text-xs">
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
         <span>At once</span>
         <NativeSelect
           size="sm"

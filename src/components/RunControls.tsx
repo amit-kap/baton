@@ -49,7 +49,7 @@ export function RunControls({ dir, state }: { dir: string; state: ProjectState |
 
   return (
     <div className="flex min-w-0 items-center gap-2">
-      {line && <span className="truncate text-sm text-muted-foreground">{line}</span>}
+      {line && <span className="truncate text-xs text-muted-foreground">{line}</span>}
       {active ? (
         <>
           <Button size="sm" variant="outline" onClick={() => call(() => runnerPause(dir))} disabled={mode === "pausing"}>

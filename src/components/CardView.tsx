@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Badge } from "@amit-kap/glaze/components/badge";
+import { StatusDot } from "@amit-kap/glaze/components/status-dot";
 import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { cn } from "@amit-kap/glaze/lib/utils";
 
@@ -63,21 +63,18 @@ export function CardView({ id, type, text, checked, notes = [], readOnly, live, 
         }
       }}
       className={cn(
-        "flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-sm outline-none",
-        live && "border-primary",
-        !fixed && "cursor-grab hover:border-[var(--control-hover-border)] focus-visible:border-ring active:cursor-grabbing",
-        readOnly && "bg-transparent",
+        "flex shrink-0 flex-col gap-2 rounded-md border border-border bg-card p-3 text-sm shadow-xs outline-none transition-colors",
+        live && "border-primary/50",
+        !fixed && "cursor-grab hover:border-(--control-hover-border) focus-visible:border-ring active:cursor-grabbing",
+        readOnly && "bg-transparent shadow-none",
         dragging && "opacity-40",
       )}
     >
-      {(id || type) && (
-        <div className="flex items-center gap-2">
-          {id && <span className="font-mono text-xs font-medium">{id}</span>}
-          {type && (
-            <Badge variant="outline" className="font-mono">
-              {type}
-            </Badge>
-          )}
+      {(id || type || live) && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          {id && <span className="font-mono">{id}</span>}
+          {type && <span className="truncate">{type}</span>}
+          {live && <StatusDot state="busy" className="ml-auto" />}
         </div>
       )}
       {editing ? (
@@ -105,7 +102,7 @@ export function CardView({ id, type, text, checked, notes = [], readOnly, live, 
         </p>
       )}
       {notes.length > 0 && !editing && (
-        <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <ul className="flex flex-col gap-1 border-l border-border pl-2 text-xs text-muted-foreground">
           {notes.map((n, i) => (
             <li key={i} className="break-words">
               {plain(n.trim().replace(/^[-*+] /, ""))}
