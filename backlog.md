@@ -9,9 +9,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **A1** `feat` Sort the projects sidebar
-  Let the user sort the projects sidebar A-Z, by last updated, by open items, or by status.
-  - Question: The shell denied `npm test && npm run build && cargo test`, so nothing is verified. Can you run it (or allow it) and re-run this item? Options: Run the verify command yourself and mark done if it passes / Allow npm and cargo commands and re-run this item.
 - [ ] **A2** `ux` New inbox item opens modal, not inline
   A new inbox item opens the modal.
   It should not open inline in the column.
