@@ -4,7 +4,11 @@ import { Toaster } from "@amit-kap/glaze/components/toast";
 import { Spinner } from "@amit-kap/glaze/components/spinner";
 import { Board } from "./components/Board";
 import { ProjectList } from "./components/ProjectList";
-import { listProjects, onBoardChanged, projectsRoot, type Project } from "./lib/api";
+import { RunControls } from "./components/RunControls";
+import { UsagePanel } from "./components/UsagePanel";
+import { listProjects, onBoardChanged, projectsRoot, runnerAnswer, type Project, type ProjectState } from "./lib/api";
+import { useRunner } from "./lib/useRunner";
+import { toast } from "@amit-kap/glaze/components/toast";
 import { useBoard } from "./lib/useBoard";
 
 const STORAGE_KEY = "baton.project";
@@ -46,15 +50,40 @@ export default function App() {
 
   const board = useBoard(dir);
   const current = projects?.find((p) => p.path === dir);
+  const { snap } = useRunner((projects ?? []).map((p) => p.path));
+  const states: Record<string, ProjectState> = Object.fromEntries((snap?.projects ?? []).map((s) => [s.path, s]));
+  const runState = dir ? states[dir] : undefined;
+  const answer = async (id: string, text: string) => {
+    if (!dir) return;
+    try {
+      await runnerAnswer(dir, id, text);
+    } catch (e) {
+      toast.add({ title: "Could not send the answer", description: String(e) });
+      throw e;
+    }
+  };
 
   return (
     <Toaster>
       <SidebarProvider className="h-full min-h-0">
         <div className="flex h-full w-full bg-background text-foreground">
-          {projects && projects.length > 0 && <ProjectList projects={projects} selected={dir} onSelect={choose} />}
+          {projects && projects.length > 0 && (
+            <ProjectList
+              projects={projects}
+              selected={dir}
+              onSelect={choose}
+              states={states}
+              footer={snap && <UsagePanel usage={snap.usage} config={snap.config} />}
+            />
+          )}
           <main className="flex min-w-0 flex-1 flex-col">
-            <header data-tauri-drag-region className="flex h-12 shrink-0 items-center px-4">
-              {current && <h1 className="pointer-events-none text-sm font-medium">{current.name}</h1>}
+            <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-4 px-4">
+              {current && <h1 className="pointer-events-none shrink-0 text-sm font-medium">{current.name}</h1>}
+              {dir && (
+                <div className="ml-auto min-w-0">
+                  <RunControls dir={dir} state={runState} />
+                </div>
+              )}
             </header>
             {error || board.error ? (
               <p className="p-4 text-sm text-destructive">{error ?? board.error}</p>
@@ -67,7 +96,13 @@ export default function App() {
             ) : board.backlog === null ? (
               <p className="p-4 text-sm text-muted-foreground">This project has no backlog.md.</p>
             ) : (
-              <Board backlog={board.backlog} changelog={board.changelog} apply={board.apply} />
+              <Board
+                backlog={board.backlog}
+                changelog={board.changelog}
+                apply={board.apply}
+                liveId={runState?.current?.itemId ?? null}
+                onAnswer={answer}
+              />
             )}
           </main>
         </div>

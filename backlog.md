@@ -8,12 +8,7 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ## Open items
 
 ### Runner (v0.2)
-- [ ] **R1** `chore` Spike, half a day: settle the UNVERIFIED points in `docs/runner-design.md` (stream-json verdict, rate-limit events, `/usage` in `-p`).
-- [ ] **R2** `feat` Run one card end to end: worktree, install, agent, verdict, runner verify, squash-merge, push (build order steps 2–4, 8).
-- [ ] **R3** `feat` Start / Pause per project, Needs input with answers, state file and recovery (steps 5–6).
-
-### Usage and several projects (v0.3)
-- [ ] **U1** `feat` Usage bars and the hold policy near a limit; several projects in parallel with a max-parallel setting (steps 7, 9).
+- [ ] **R1** `chore` Spike with the real agent: settle the UNVERIFIED points in `docs/runner-design.md` (stream-json verdict, rate-limit events and their field names, `/usage` in `-p`). Blocked: `claude` on this Mac is not logged in (`claude auth login`). The runner is built and tested with a fake agent; this is the first real run.
 
 ## Parked
 - Replace `map.html`: ideas, research and develop in one app. After v0.3.

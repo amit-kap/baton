@@ -711,7 +711,7 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
     let verify = verify_command(project).ok_or("AGENTS.md on main has no `Verify:` line")?;
     say(r, "sync", "");
     sync_from_origin(project)?;
-    let main_src = git(project, &["show", "main:backlog.md"])?;
+    let main_src = main_backlog(project)?;
     let item = bookkeeping::find_item(&main_src, id).ok_or(format!("{id} is not in backlog.md on main"))?;
 
     say(r, "worktree", &p.worktree.to_string_lossy());
@@ -907,6 +907,34 @@ pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
         Err(PublishError::Moved) => Err("main moved; run the item again".into()),
         Err(PublishError::Other(m)) => Err(m),
     }
+}
+
+/// backlog.md as it is on `main`, byte for byte.
+pub fn main_backlog(project: &Path) -> Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(project)
+        .args(["show", "main:backlog.md"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("backlog.md on main: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
+/// After a crash or quit mid-item: keep the work on its branch, drop the
+/// worktree. The card is still in Open, so the next Start picks it up.
+pub fn cleanup_after_crash(project: &Path, id: &str) -> Result<(), String> {
+    let lid = id.to_lowercase();
+    let p = Paths { worktree: worktree_root(project).join(&lid), branch: format!("baton/{lid}"), run_dir: PathBuf::new() };
+    if p.worktree.exists() {
+        let _ = git(&p.worktree, &["rebase", "--abort"]);
+        let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
+    }
+    let done = landed(project, id);
+    remove_worktree(project, &p, done);
+    Ok(())
 }
 
 /// Whether `main` already has a commit for this item (recovery).

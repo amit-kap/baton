@@ -8,8 +8,12 @@ interface Props {
   type: string | null;
   text: string;
   checked?: boolean | null;
-  extraLines?: number;
+  /** Continuation lines, as written (questions, answers, steps). */
+  notes?: string[];
   readOnly?: boolean;
+  /** Running now: not draggable or editable. */
+  live?: boolean;
+  children?: React.ReactNode;
   dragging?: boolean;
   onEdit?: (text: string) => void;
   onDragStart?: (e: React.DragEvent) => void;
@@ -20,7 +24,7 @@ interface Props {
 /** Strip Markdown emphasis and code ticks for display only; the file keeps them. */
 const plain = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
 
-export function CardView({ id, type, text, checked, extraLines = 0, readOnly, dragging, onEdit, onDragStart, onDragEnd, onDragOver }: Props) {
+export function CardView({ id, type, text, checked, notes = [], readOnly, live, dragging, onEdit, onDragStart, onDragEnd, onDragOver, children }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -32,8 +36,9 @@ export function CardView({ id, type, text, checked, extraLines = 0, readOnly, dr
     el?.setSelectionRange(el.value.length, el.value.length);
   }, [editing]);
 
+  const fixed = readOnly || live;
   const start = () => {
-    if (readOnly) return;
+    if (fixed) return;
     setDraft(text);
     setEditing(true);
   };
@@ -45,8 +50,8 @@ export function CardView({ id, type, text, checked, extraLines = 0, readOnly, dr
   return (
     <div
       role="listitem"
-      tabIndex={readOnly ? -1 : 0}
-      draggable={!readOnly && !editing}
+      tabIndex={fixed ? -1 : 0}
+      draggable={!fixed && !editing}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       onDragOver={onDragOver}
@@ -59,7 +64,8 @@ export function CardView({ id, type, text, checked, extraLines = 0, readOnly, dr
       }}
       className={cn(
         "flex flex-col gap-2 rounded-lg border border-border bg-card p-3 text-sm outline-none",
-        !readOnly && "cursor-grab hover:border-[var(--control-hover-border)] focus-visible:border-ring active:cursor-grabbing",
+        live && "border-primary",
+        !fixed && "cursor-grab hover:border-[var(--control-hover-border)] focus-visible:border-ring active:cursor-grabbing",
         readOnly && "bg-transparent",
         dragging && "opacity-40",
       )}
@@ -98,7 +104,16 @@ export function CardView({ id, type, text, checked, extraLines = 0, readOnly, dr
           {plain(text)}
         </p>
       )}
-      {extraLines > 0 && !editing && <span className="text-xs text-muted-foreground">+{extraLines} lines</span>}
+      {notes.length > 0 && !editing && (
+        <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {notes.map((n, i) => (
+            <li key={i} className="break-words">
+              {plain(n.trim().replace(/^[-*+] /, ""))}
+            </li>
+          ))}
+        </ul>
+      )}
+      {children}
     </div>
   );
 }

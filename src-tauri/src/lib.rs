@@ -2,6 +2,7 @@
 //! write `backlog.md` atomically, and tell the window when the files change.
 
 mod bookkeeping;
+pub mod manager;
 pub mod runner;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -9,8 +10,10 @@ use serde::Serialize;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, State};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager as _, State};
+
+use manager::{Config, Manager, Snapshot};
 
 const BOARD_FILES: [&str; 3] = ["backlog.md", "changelog.md", "concept.md"];
 
@@ -140,9 +143,55 @@ pub fn write_if_unchanged(path: &Path, expected: &str, content: &str) -> Result<
     Ok(())
 }
 
+/// While a project runs, Baton owns its backlog: an edit becomes a commit on
+/// `main` (through the `_ops` worktree) instead of a change in the folder.
 #[tauri::command]
-fn write_backlog(dir: String, expected: String, content: String) -> Result<(), String> {
+fn write_backlog(m: State<Arc<Manager>>, dir: String, expected: String, content: String) -> Result<(), String> {
+    if m.is_running(&dir) {
+        return runner::backlog_commit(Path::new(&dir), "Board edit (Baton)", |src| {
+            if src == expected {
+                Ok(content.clone())
+            } else {
+                Err("conflict: backlog.md on main changed".into())
+            }
+        });
+    }
     write_if_unchanged(&PathBuf::from(dir).join("backlog.md"), &expected, &content)
+}
+
+#[tauri::command]
+fn runner_snapshot(m: State<Arc<Manager>>, projects: Vec<String>) -> Snapshot {
+    m.snapshot(&projects)
+}
+
+#[tauri::command]
+fn runner_start(m: State<Arc<Manager>>, dir: String) -> Result<(), String> {
+    m.inner().start(&dir)
+}
+
+#[tauri::command]
+fn runner_pause(m: State<Arc<Manager>>, dir: String) {
+    m.pause(&dir)
+}
+
+#[tauri::command]
+fn runner_stop(m: State<Arc<Manager>>, dir: String) {
+    m.stop_now(&dir)
+}
+
+#[tauri::command]
+fn runner_answer(m: State<Arc<Manager>>, dir: String, id: String, answer: String) -> Result<(), String> {
+    m.answer(&dir, &id, &answer)
+}
+
+#[tauri::command]
+fn runner_set_config(m: State<Arc<Manager>>, config: Config) {
+    m.set_config(config)
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    std::process::Command::new("open").arg(path).status().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Watch one project folder; emits `board-changed` when backlog.md,
@@ -169,12 +218,35 @@ fn watch_project(app: AppHandle, state: State<WatchState>, dir: String) -> Resul
 pub fn run() {
     tauri::Builder::default()
         .manage(WatchState::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let m = Manager::new(
+                manager::baton_home(),
+                runner::login_path(),
+                Box::new(move || {
+                    let _ = handle.emit("runner-changed", ());
+                }),
+            );
+            let root = projects_root();
+            let paths: Vec<String> =
+                find_projects(Path::new(&root)).unwrap_or_default().into_iter().map(|p| p.path).collect();
+            m.recover(&paths);
+            app.manage(m);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             projects_root,
             list_projects,
             read_board,
             write_backlog,
-            watch_project
+            watch_project,
+            runner_snapshot,
+            runner_start,
+            runner_pause,
+            runner_stop,
+            runner_answer,
+            runner_set_config,
+            open_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running Baton");

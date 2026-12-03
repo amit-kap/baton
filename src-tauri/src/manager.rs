@@ -1,0 +1,777 @@
+//! Projects that run: Start / Pause, the serial loop per project, the state
+//! file and launch recovery, usage and the hold policy, and the cap on
+//! projects running at once (docs/runner-design.md, sections 4–7).
+
+use crate::bookkeeping;
+use crate::runner::{self, ItemRun, Outcome, Settings};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+// ---------- config and usage ----------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Config {
+    pub schema_version: u32,
+    pub max_parallel: usize,
+    pub five_hour_hold: f64,
+    pub weekly_hold: f64,
+    /// Override the agent command (tests, other agents). Empty = Claude Code.
+    pub agent_cmd: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { schema_version: 1, max_parallel: 2, five_hour_hold: 85.0, weekly_hold: 90.0, agent_cmd: String::new() }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    pub pct: Option<f64>,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub five_hour: Window,
+    pub seven_day: Window,
+    /// Unix seconds of the newest number.
+    pub as_of: Option<i64>,
+    pub source: Option<String>,
+    /// A warning or rejection seen in a run, until this time.
+    pub warning_until: Option<i64>,
+}
+
+/// Fold one `rate_limit_event` into the usage picture.
+/// Field names vary between versions; read what is there, guess nothing.
+pub fn apply_rate_event(u: &mut Usage, v: &serde_json::Value, at: i64) {
+    let info = if v["rate_limit_info"].is_object() { &v["rate_limit_info"] } else { v };
+    let kind = info["rateLimitType"].as_str().or(info["rate_limit_type"].as_str()).unwrap_or("");
+    let resets = info["resetsAt"].as_i64().or(info["resets_at"].as_i64());
+    let pct = info["utilization"].as_f64().map(|x| if x <= 1.0 { x * 100.0 } else { x });
+    let window = if kind.contains("seven") || kind.contains("week") {
+        Some(&mut u.seven_day)
+    } else if kind.contains("five") || kind.contains("session") {
+        Some(&mut u.five_hour)
+    } else {
+        None
+    };
+    if let Some(w) = window {
+        if pct.is_some() {
+            w.pct = pct;
+        }
+        if resets.is_some() {
+            w.resets_at = resets;
+        }
+        u.as_of = Some(at);
+        u.source = Some("Baton run".into());
+    }
+    match info["status"].as_str() {
+        Some("allowed_warning") | Some("rejected") => u.warning_until = Some(resets.unwrap_or(at + 3600)),
+        _ => {}
+    }
+}
+
+/// The status line's `rate_limits` object (written by the opt-in tap).
+pub fn read_statusline_usage(path: &Path) -> Option<Usage> {
+    let text = fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let rl = if v["rate_limits"].is_object() { &v["rate_limits"] } else { &v };
+    let win = |w: &serde_json::Value| Window { pct: w["used_percentage"].as_f64(), resets_at: w["resets_at"].as_i64() };
+    let modified = fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    Some(Usage {
+        five_hour: win(&rl["five_hour"]),
+        seven_day: win(&rl["seven_day"]),
+        as_of: Some(modified),
+        source: Some("status line".into()),
+        warning_until: None,
+    })
+}
+
+/// Why not to start a new item now, and until when.
+pub fn hold_reason(u: &Usage, c: &Config, at: i64) -> Option<(String, Option<i64>)> {
+    if let Some(until) = u.warning_until.filter(|t| *t > at) {
+        return Some(("near the usage limit".into(), Some(until)));
+    }
+    let check = |w: &Window, limit: f64, name: &str| {
+        let fresh = w.resets_at.map(|r| r > at).unwrap_or(true);
+        match w.pct {
+            Some(p) if fresh && p >= limit => Some((format!("{name} usage at {p:.0}%"), w.resets_at)),
+            _ => None,
+        }
+    };
+    check(&u.five_hour, c.five_hour_hold, "5-hour").or_else(|| check(&u.seven_day, c.weekly_hold, "weekly"))
+}
+
+// ---------- per-project state ----------
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    #[default]
+    Stopped,
+    Running,
+    Pausing,
+    WaitingLimit,
+    WaitingSlot,
+    Blocked,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Current {
+    pub item_id: String,
+    pub phase: String,
+    pub detail: String,
+    pub attempt: u32,
+    pub started_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectState {
+    pub schema_version: u32,
+    pub path: String,
+    pub mode: Mode,
+    pub current: Option<Current>,
+    /// Item id → failed attempts so far (cleared when it lands or is asked about).
+    pub attempts: HashMap<String, u32>,
+    /// The item whose merged work waits on the user's folder.
+    pub blocked_item: Option<String>,
+    /// Last thing worth telling: an error, "Open is empty", "Push failed: …".
+    pub message: Option<String>,
+    /// Was running when Baton last stopped; offer to resume.
+    pub resume_offer: bool,
+    pub wait_until: Option<i64>,
+}
+
+// ---------- the manager ----------
+
+struct Live {
+    state: ProjectState,
+    pause: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+pub struct Manager {
+    home: PathBuf,
+    path_env: String,
+    projects: Mutex<HashMap<String, Live>>,
+    usage: Mutex<Usage>,
+    config: Mutex<Config>,
+    slots: (Mutex<usize>, Condvar),
+    caffeinate: Mutex<Option<Child>>,
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub projects: Vec<ProjectState>,
+    pub usage: Usage,
+    pub config: Config,
+}
+
+pub fn baton_home() -> PathBuf {
+    if let Ok(h) = std::env::var("BATON_HOME") {
+        if !h.is_empty() {
+            return PathBuf::from(h);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(home).join("Library/Application Support/Baton")
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(text) = serde_json::to_string_pretty(value) {
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+    fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn state_file(home: &Path, project: &str) -> PathBuf {
+    let name = Path::new(project).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    home.join("projects").join(format!("{name}.json"))
+}
+
+impl Manager {
+    pub fn new(home: PathBuf, path_env: String, notify: Box<dyn Fn() + Send + Sync>) -> Arc<Manager> {
+        let mut config: Config = read_json(&home.join("config.json"));
+        if config.schema_version == 0 {
+            config = Config::default();
+        }
+        write_json(&home.join("config.json"), &config);
+        let usage: Usage = read_json(&home.join("usage.json"));
+        Arc::new(Manager {
+            home,
+            path_env,
+            projects: Mutex::new(HashMap::new()),
+            usage: Mutex::new(usage),
+            config: Mutex::new(config),
+            slots: (Mutex::new(0), Condvar::new()),
+            caffeinate: Mutex::new(None),
+            notify,
+        })
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    fn settings(&self) -> Settings {
+        let cfg = self.config.lock().unwrap().clone();
+        let agent_cmd = if cfg.agent_cmd.is_empty() {
+            runner::claude_cmd(&self.claude_path())
+        } else {
+            cfg.agent_cmd
+        };
+        Settings {
+            home: self.home.clone(),
+            agent_cmd,
+            path_env: self.path_env.clone(),
+            verify_timeout: Duration::from_secs(15 * 60),
+            install_timeout: Duration::from_secs(10 * 60),
+            stall_timeout: Duration::from_secs(10 * 60),
+            agent_timeout: Duration::from_secs(90 * 60),
+        }
+    }
+
+    fn claude_path(&self) -> String {
+        Command::new("/bin/sh")
+            .args(["-c", "command -v claude"])
+            .env("PATH", &self.path_env)
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "claude".into())
+    }
+
+    /// Claude Code must be logged in with the plan before anything starts.
+    fn check_agent(&self) -> Result<(), String> {
+        if !self.config.lock().unwrap().agent_cmd.is_empty() {
+            return Ok(());
+        }
+        let mut cmd = Command::new(self.claude_path());
+        cmd.args(["auth", "status"]).env("PATH", &self.path_env).stdin(Stdio::null());
+        for (k, _) in std::env::vars() {
+            if k.starts_with("ANTHROPIC_") || k.starts_with("CLAUDE") {
+                cmd.env_remove(k);
+            }
+        }
+        let out = cmd.output().map_err(|_| "Claude Code (`claude`) was not found on PATH".to_string())?;
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        if v["loggedIn"].as_bool() != Some(true) {
+            return Err("Claude Code is not logged in: run `claude auth login` in Terminal".into());
+        }
+        Ok(())
+    }
+
+    // ----- state -----
+
+    fn with_live<T>(&self, project: &str, f: impl FnOnce(&mut Live) -> T) -> T {
+        let mut map = self.projects.lock().unwrap();
+        let live = map.entry(project.to_string()).or_insert_with(|| {
+            let mut state: ProjectState = read_json(&state_file(&self.home, project));
+            state.schema_version = 1;
+            state.path = project.to_string();
+            Live { state, pause: Arc::new(AtomicBool::new(false)), stop: Arc::new(AtomicBool::new(false)) }
+        });
+        let out = f(live);
+        write_json(&state_file(&self.home, project), &live.state);
+        out
+    }
+
+    fn update(&self, project: &str, f: impl FnOnce(&mut ProjectState)) {
+        self.with_live(project, |l| f(&mut l.state));
+        (self.notify)();
+    }
+
+    pub fn snapshot(&self, projects: &[String]) -> Snapshot {
+        for p in projects {
+            self.with_live(p, |_| ());
+        }
+        self.refresh_statusline_usage();
+        let map = self.projects.lock().unwrap();
+        Snapshot {
+            projects: map.values().map(|l| l.state.clone()).collect(),
+            usage: self.usage.lock().unwrap().clone(),
+            config: self.config.lock().unwrap().clone(),
+        }
+    }
+
+    fn refresh_statusline_usage(&self) {
+        if let Some(tap) = read_statusline_usage(&self.home.join("usage-statusline.json")) {
+            let mut u = self.usage.lock().unwrap();
+            if tap.as_of > u.as_of {
+                let warning = u.warning_until;
+                *u = tap;
+                u.warning_until = warning;
+                write_json(&self.home.join("usage.json"), &*u);
+            }
+        }
+    }
+
+    pub fn set_config(&self, c: Config) {
+        write_json(&self.home.join("config.json"), &c);
+        *self.config.lock().unwrap() = c;
+        self.slots.1.notify_all();
+        (self.notify)();
+    }
+
+    // ----- recovery -----
+
+    /// On launch: nothing runs. Leftover worktrees get their WIP committed,
+    /// projects that were running come back paused with a resume offer.
+    pub fn recover(&self, projects: &[String]) {
+        for p in projects {
+            let state: ProjectState = read_json(&state_file(&self.home, p));
+            let was_running = matches!(state.mode, Mode::Running | Mode::Pausing | Mode::WaitingLimit | Mode::WaitingSlot);
+            if let Some(cur) = &state.current {
+                let _ = runner::cleanup_after_crash(Path::new(p), &cur.item_id);
+            }
+            self.with_live(p, |l| {
+                l.state.current = None;
+                if was_running {
+                    l.state.mode = Mode::Stopped;
+                    l.state.resume_offer = true;
+                }
+                if l.state.mode == Mode::Blocked {
+                    // Retried by the next Start.
+                    l.state.mode = Mode::Stopped;
+                }
+            });
+        }
+    }
+
+    // ----- Start / Pause -----
+
+    pub fn start(self: &Arc<Self>, project: &str) -> Result<(), String> {
+        let path = PathBuf::from(project);
+        runner::verify_command(&path).ok_or("AGENTS.md on main has no `Verify: \\`command\\`` line, so Baton cannot check the work")?;
+        self.check_agent()?;
+        let already = self.with_live(project, |l| {
+            if matches!(l.state.mode, Mode::Running | Mode::Pausing | Mode::WaitingLimit | Mode::WaitingSlot) {
+                l.pause.store(false, Ordering::SeqCst);
+                if l.state.mode == Mode::Pausing {
+                    l.state.mode = Mode::Running;
+                }
+                return true;
+            }
+            l.pause.store(false, Ordering::SeqCst);
+            l.stop.store(false, Ordering::SeqCst);
+            l.state.mode = Mode::Running;
+            l.state.message = None;
+            l.state.resume_offer = false;
+            false
+        });
+        (self.notify)();
+        if already {
+            return Ok(());
+        }
+        let me = self.clone();
+        let project = project.to_string();
+        std::thread::spawn(move || {
+            me.keep_awake(true);
+            let result = me.project_loop(&project);
+            me.update(&project, |s| {
+                s.current = None;
+                if s.mode != Mode::Blocked {
+                    s.mode = Mode::Stopped;
+                }
+                s.wait_until = None;
+                if let Err(e) = result {
+                    s.message = Some(e);
+                }
+            });
+            me.keep_awake(false);
+        });
+        Ok(())
+    }
+
+    /// Finish the current item, start nothing new.
+    pub fn pause(&self, project: &str) {
+        self.with_live(project, |l| {
+            l.pause.store(true, Ordering::SeqCst);
+            if l.state.mode == Mode::Running && l.state.current.is_some() {
+                l.state.mode = Mode::Pausing;
+            }
+        });
+        self.slots.1.notify_all();
+        (self.notify)();
+    }
+
+    /// Stop now: the agent is interrupted, its work stays on the branch.
+    pub fn stop_now(&self, project: &str) {
+        self.with_live(project, |l| {
+            l.pause.store(true, Ordering::SeqCst);
+            l.stop.store(true, Ordering::SeqCst);
+        });
+        self.slots.1.notify_all();
+        (self.notify)();
+    }
+
+    fn flags(&self, project: &str) -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+        self.with_live(project, |l| (l.pause.clone(), l.stop.clone()))
+    }
+
+    /// Wait for a free slot (max parallel projects); false if paused meanwhile.
+    fn take_slot(&self, project: &str, pause: &AtomicBool) -> bool {
+        let (lock, cv) = &self.slots;
+        let mut running = lock.lock().unwrap();
+        let mut said = false;
+        loop {
+            if pause.load(Ordering::SeqCst) {
+                return false;
+            }
+            let max = self.config.lock().unwrap().max_parallel.max(1);
+            if *running < max {
+                *running += 1;
+                if said {
+                    drop(running);
+                    self.update(project, |s| s.mode = Mode::Running);
+                }
+                return true;
+            }
+            if !said {
+                said = true;
+                drop(running);
+                self.update(project, |s| s.mode = Mode::WaitingSlot);
+                running = lock.lock().unwrap();
+            }
+            running = cv.wait_timeout(running, Duration::from_secs(2)).unwrap().0;
+        }
+    }
+
+    fn give_slot(&self) {
+        let (lock, cv) = &self.slots;
+        *lock.lock().unwrap() -= 1;
+        cv.notify_all();
+    }
+
+    /// Sleep until `until` (Unix seconds), waking early on pause.
+    fn wait(&self, until: i64, pause: &AtomicBool) {
+        while now() < until && !pause.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    fn project_loop(&self, project: &str) -> Result<(), String> {
+        let path = PathBuf::from(project);
+        let (pause, stop) = self.flags(project);
+
+        // Merged work that waited on the folder goes first.
+        if let Some(id) = self.with_live(project, |l| l.state.blocked_item.clone()) {
+            match runner::retry_blocked(&path, &id) {
+                Ok(Outcome::Blocked { message }) => {
+                    self.update(project, |s| {
+                        s.mode = Mode::Blocked;
+                        s.message = Some(message);
+                    });
+                    return Ok(());
+                }
+                Ok(Outcome::Done { push_error, .. }) => {
+                    self.update(project, |s| s.blocked_item = None);
+                    if let Some(e) = push_error {
+                        return Err(format!("Push failed: {e}"));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.update(project, |s| s.blocked_item = None);
+                    self.update(project, |s| s.message = Some(e));
+                }
+            }
+        }
+
+        loop {
+            if pause.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            // Hold near the usage limit: start nothing new.
+            let hold = {
+                self.refresh_statusline_usage();
+                let u = self.usage.lock().unwrap().clone();
+                hold_reason(&u, &self.config.lock().unwrap(), now())
+            };
+            if let Some((why, until)) = hold {
+                let until = until.unwrap_or(now() + 15 * 60) + 120;
+                self.update(project, |s| {
+                    s.mode = Mode::WaitingLimit;
+                    s.wait_until = Some(until);
+                    s.message = Some(format!("Holding: {why}"));
+                });
+                self.wait(until, &pause);
+                self.update(project, |s| {
+                    s.wait_until = None;
+                    s.message = None;
+                    if s.mode == Mode::WaitingLimit {
+                        s.mode = Mode::Running;
+                    }
+                });
+                continue;
+            }
+
+            // The top item of Open on main.
+            let backlog = runner::main_backlog(&path)?;
+            let Some(item) = bookkeeping::first_open_item(&backlog) else {
+                self.update(project, |s| s.message = Some("Open is empty".into()));
+                return Ok(());
+            };
+
+            if !self.take_slot(project, &pause) {
+                return Ok(());
+            }
+            let attempt = self.with_live(project, |l| *l.state.attempts.get(&item.id).unwrap_or(&0)) + 1;
+            self.update(project, |s| {
+                s.current = Some(Current { item_id: item.id.clone(), phase: "start".into(), detail: String::new(), attempt, started_at: now() });
+            });
+            let settings = self.settings();
+            let stop_fn = || stop.load(Ordering::SeqCst);
+            let mut progress = |phase: &str, detail: &str| {
+                let (phase, detail) = (phase.to_string(), detail.to_string());
+                self.update(project, |s| {
+                    if let Some(c) = s.current.as_mut() {
+                        c.phase = phase;
+                        c.detail = detail;
+                    }
+                });
+            };
+            let usage_home = self.home.clone();
+            let mut usage = |v: &serde_json::Value| {
+                let mut u = self.usage.lock().unwrap();
+                apply_rate_event(&mut u, v, now());
+                write_json(&usage_home.join("usage.json"), &*u);
+            };
+            let mut run = ItemRun { settings: &settings, project: &path, id: &item.id, attempt, stop: &stop_fn, progress: &mut progress, usage: &mut usage };
+            let outcome = runner::run_item(&mut run);
+            self.give_slot();
+            self.update(project, |s| s.current = None);
+            (self.notify)();
+
+            match outcome {
+                Err(e) => return Err(format!("{}: {e}", item.id)),
+                Ok(Outcome::Done { push_error, .. }) => {
+                    self.update(project, |s| {
+                        s.attempts.remove(&item.id);
+                    });
+                    if let Some(e) = push_error {
+                        return Err(format!("Push failed: {e}"));
+                    }
+                }
+                Ok(Outcome::NeedsInput { .. }) => self.update(project, |s| {
+                    s.attempts.remove(&item.id);
+                }),
+                Ok(Outcome::Interrupted { limited: true, resets_at, .. }) => {
+                    let until = resets_at.unwrap_or(now() + 30 * 60) + 120;
+                    {
+                        let mut u = self.usage.lock().unwrap();
+                        u.warning_until = Some(until);
+                        write_json(&self.home.join("usage.json"), &*u);
+                    }
+                }
+                Ok(Outcome::Interrupted { reason, .. }) => {
+                    if stop.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    self.update(project, |s| {
+                        s.attempts.insert(item.id.clone(), attempt);
+                        s.message = Some(format!("{}: {reason}; retrying", item.id));
+                    });
+                }
+                Ok(Outcome::Blocked { message }) => {
+                    self.update(project, |s| {
+                        s.mode = Mode::Blocked;
+                        s.blocked_item = Some(item.id.clone());
+                        s.message = Some(message);
+                    });
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    // ----- Needs input -----
+
+    /// Amit's answer: the card goes back to the top of Open with it.
+    pub fn answer(&self, project: &str, id: &str, answer: &str) -> Result<(), String> {
+        let a = answer.trim();
+        if a.is_empty() {
+            return Err("empty answer".into());
+        }
+        runner::backlog_commit(Path::new(project), &format!("{id}: answered (Baton)"), |src| {
+            bookkeeping::move_item(src, id, "Open items", Some(&format!("Answer: {a}")))
+        })?;
+        (self.notify)();
+        Ok(())
+    }
+
+    pub fn is_running(&self, project: &str) -> bool {
+        self.projects
+            .lock()
+            .unwrap()
+            .get(project)
+            .map(|l| !matches!(l.state.mode, Mode::Stopped))
+            .unwrap_or(false)
+    }
+
+    // ----- sleep -----
+
+    fn keep_awake(&self, on: bool) {
+        let mut c = self.caffeinate.lock().unwrap();
+        let any = self.projects.lock().unwrap().values().any(|l| l.state.mode != Mode::Stopped);
+        if on && c.is_none() {
+            *c = Command::new("/usr/bin/caffeinate")
+                .args(["-i", "-w", &std::process::id().to_string()])
+                .spawn()
+                .ok();
+        } else if !on && !any {
+            if let Some(mut child) = c.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_events_fold_into_usage() {
+        let mut u = Usage::default();
+        let v = serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.42,"resetsAt":2000}});
+        apply_rate_event(&mut u, &v, 1000);
+        assert_eq!(u.five_hour, Window { pct: Some(42.0), resets_at: Some(2000) });
+        assert_eq!(u.as_of, Some(1000));
+        assert_eq!(u.warning_until, None);
+        let w = serde_json::json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"seven_day","resetsAt":9000}});
+        apply_rate_event(&mut u, &w, 1100);
+        assert_eq!(u.seven_day.resets_at, Some(9000));
+        assert_eq!(u.warning_until, Some(9000));
+    }
+
+    #[test]
+    fn hold_policy() {
+        let c = Config::default();
+        let mut u = Usage::default();
+        assert!(hold_reason(&u, &c, 100).is_none(), "unknown numbers do not hold");
+        u.five_hour = Window { pct: Some(86.0), resets_at: Some(500) };
+        assert_eq!(hold_reason(&u, &c, 100).unwrap().1, Some(500));
+        assert!(hold_reason(&u, &c, 600).is_none(), "a window past its reset is stale");
+        u.five_hour.pct = Some(50.0);
+        u.seven_day = Window { pct: Some(91.0), resets_at: None };
+        assert!(hold_reason(&u, &c, 100).unwrap().0.contains("weekly"));
+        u.seven_day.pct = Some(10.0);
+        u.warning_until = Some(300);
+        assert!(hold_reason(&u, &c, 100).is_some());
+        assert!(hold_reason(&u, &c, 400).is_none());
+    }
+
+    #[test]
+    fn reads_the_statusline_tap() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("tap.json");
+        fs::write(&p, r#"{"rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":111},"seven_day":{"used_percentage":40}}}"#).unwrap();
+        let u = read_statusline_usage(&p).unwrap();
+        assert_eq!(u.five_hour, Window { pct: Some(12.5), resets_at: Some(111) });
+        assert_eq!(u.seven_day.pct, Some(40.0));
+        assert_eq!(u.source.as_deref(), Some("status line"));
+    }
+
+    fn sh(dir: &Path, cmd: &str) {
+        assert!(Command::new("/bin/sh").args(["-c", cmd]).current_dir(dir).status().unwrap().success(), "{cmd}");
+    }
+
+    /// A whole project loop with a fake agent: two items land, then Open is empty.
+    #[test]
+    fn the_loop_works_through_open_then_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("projects/demo");
+        fs::create_dir_all(&project).unwrap();
+        sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
+        fs::write(project.join("AGENTS.md"), "Verify: `true`\n").unwrap();
+        fs::write(project.join("backlog.md"), "## Open items\n- [ ] **A1** `feat` one\n- [ ] **A2** `feat` two\n- [ ] **A3** `feat` ask\n\n## Parked\n").unwrap();
+        sh(&project, "git add -A && git commit -qm init");
+        let home = tmp.path().join("home");
+        let m = Manager::new(home.clone(), std::env::var("PATH").unwrap(), Box::new(|| {}));
+        // The fake agent asks a question on A3, else writes a file named after the item.
+        let agent = r#"p=$(cat); id=$(printf '%s' "$p" | sed -n 's/^Backlog item \([A-Z0-9]*\).*/\1/p' | head -1);
+if [ "$id" = A3 ]; then printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"status":"needs_input","summary":"","question":"Red or blue?"}}';
+else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"structured_output\":{\"status\":\"done\",\"summary\":\"Did $id.\",\"question\":\"\"}}"; fi"#;
+        m.set_config(Config { agent_cmd: agent.into(), ..Config::default() });
+        let p = project.to_string_lossy().to_string();
+        m.start(&p).unwrap();
+        for _ in 0..300 {
+            if !m.is_running(&p) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let state = m.snapshot(&[p.clone()]).projects.into_iter().next().unwrap();
+        assert_eq!(state.mode, Mode::Stopped);
+        assert_eq!(state.message.as_deref(), Some("Open is empty"));
+        assert!(project.join("A1.txt").exists() && project.join("A2.txt").exists());
+        let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
+        let needs = backlog.find("## Needs input").expect("Needs input section");
+        assert!(backlog[needs..].contains("- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n"), "{backlog}");
+
+        // Answering puts it back on top of Open with the answer; the next run sees it.
+        m.answer(&p, "A3", "Blue").unwrap();
+        let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
+        let open = backlog.find("## Open items").unwrap();
+        let needs = backlog.find("## Needs input").unwrap();
+        assert!(backlog[open..needs].contains("- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n  - Answer: Blue\n"), "{backlog}");
+        assert_eq!(bookkeeping::first_open_item(&backlog).unwrap().id, "A3");
+
+        // State survives a restart; recovery leaves it stopped.
+        assert!(state_file(&home, &p).exists());
+    }
+
+    #[test]
+    fn start_needs_a_verify_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("p");
+        fs::create_dir_all(&project).unwrap();
+        sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e && echo x > AGENTS.md && git add -A && git commit -qm i");
+        let m = Manager::new(tmp.path().join("home"), std::env::var("PATH").unwrap(), Box::new(|| {}));
+        assert!(m.start(&project.to_string_lossy()).unwrap_err().contains("Verify"));
+    }
+
+    #[test]
+    fn recovery_comes_back_paused_with_an_offer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let p = tmp.path().join("p").to_string_lossy().to_string();
+        write_json(&state_file(&home, &p), &ProjectState { mode: Mode::Running, path: p.clone(), ..Default::default() });
+        let m = Manager::new(home, String::new(), Box::new(|| {}));
+        m.recover(&[p.clone()]);
+        let s = m.snapshot(&[p]).projects.into_iter().next().unwrap();
+        assert_eq!(s.mode, Mode::Stopped);
+        assert!(s.resume_offer);
+    }
+}

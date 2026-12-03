@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus, Send } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { cn } from "@amit-kap/glaze/lib/utils";
@@ -19,6 +19,46 @@ interface Props {
   backlog: string;
   changelog: string | null;
   apply: (edit: (src: string) => string) => void;
+  /** The item the runner is working on: shown in WIP, fixed in place. */
+  liveId?: string | null;
+  onAnswer?: (id: string, answer: string) => Promise<void>;
+}
+
+function AnswerBox({ onSend }: { onSend: (answer: string) => Promise<void> }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    try {
+      await onSend(text.trim());
+      setText("");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2" onDoubleClick={(e) => e.stopPropagation()}>
+      <Textarea
+        value={text}
+        aria-label="Answer"
+        placeholder="Answer"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        }}
+        className="min-h-16 text-sm"
+      />
+      <Button size="sm" className="self-end" disabled={!text.trim() || busy} onClick={send}>
+        <Send />
+        Send
+      </Button>
+    </div>
+  );
 }
 
 interface Drop {
@@ -44,7 +84,7 @@ function ColumnHeader({ title, count, children }: { title: string; count: number
 
 const Indicator = () => <div className="h-0.5 shrink-0 rounded-full bg-primary" />;
 
-export function Board({ backlog, changelog, apply }: Props) {
+export function Board({ backlog, changelog, apply, liveId = null, onAnswer }: Props) {
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
   const done = useMemo(() => (changelog ? parseChangelog(changelog, 20) : []), [changelog]);
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -52,8 +92,12 @@ export function Board({ backlog, changelog, apply }: Props) {
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
 
+  const isLive = (c: Card) => !!liveId && c.column === "open" && c.id?.toLowerCase() === liveId.toLowerCase();
   const lanes = (column: ColumnId): Lane[] => {
-    const cards = board.cards.filter((c) => c.column === column);
+    const cards =
+      column === "wip"
+        ? [...board.cards.filter(isLive).map((c) => ({ ...c, group: null })), ...board.cards.filter((c) => c.column === "wip")]
+        : board.cards.filter((c) => c.column === column && !isLive(c));
     const section = board.sections.find((s) => s.column === column);
     const ungrouped = cards.filter((c) => c.group === null);
     const out: Lane[] = ungrouped.length || !section?.groups.length ? [{ group: null, cards: ungrouped }] : [];
@@ -96,7 +140,7 @@ export function Board({ backlog, changelog, apply }: Props) {
   };
 
   const doneColumn = (
-    <section key="done" aria-label="Done" className="flex w-72 min-w-60 flex-1 flex-col gap-2">
+    <section key="done" aria-label="Done" className="flex min-w-44 flex-1 basis-0 flex-col gap-2">
       <ColumnHeader title="Done" count={done.length} />
       <div role="list" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-1">
         {done.map((d) => (
@@ -120,7 +164,7 @@ export function Board({ backlog, changelog, apply }: Props) {
       <section
         key={column}
         aria-label={title}
-        className="flex w-72 min-w-60 flex-1 flex-col gap-2"
+        className="flex min-w-44 flex-1 basis-0 flex-col gap-2"
         onDragOver={(e) => {
           if (!dragKey) return;
           e.preventDefault();
@@ -192,7 +236,8 @@ export function Board({ backlog, changelog, apply }: Props) {
                       type={card.type}
                       text={card.text}
                       checked={card.checked}
-                      extraLines={card.extra.length}
+                      notes={card.extra}
+                      live={isLive(card) || (column === "wip" && card.column === "open")}
                       dragging={dragKey === card.key}
                       onEdit={(text) => apply((src) => editCard(src, card, text))}
                       onDragStart={(e) => {
@@ -205,7 +250,9 @@ export function Board({ backlog, changelog, apply }: Props) {
                         setDrop(null);
                       }}
                       onDragOver={(e) => overCard(e, column, lane, i)}
-                    />
+                    >
+                      {column === "needs" && card.id && onAnswer && <AnswerBox onSend={(a) => onAnswer(card.id!, a)} />}
+                    </CardView>
                   </div>
                 ))}
                 {laneEnd && <Indicator />}
