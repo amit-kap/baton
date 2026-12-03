@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpToLine,
   Ban,
@@ -148,7 +148,18 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
   const [draft, setDraft] = useState("");
   const [triages, setTriages] = useState<Record<string, Triage>>({});
   const settings = useCardModels(dir);
-  const [created, remember] = useCardCreated(dir);
+  const [created, remember, createdLoaded] = useCardCreated(dir);
+  // An item that appears without a time (typed into backlog.md by hand, not yet committed): it was created now.
+  useEffect(() => {
+    if (!createdLoaded) return;
+    const now = Math.floor(Date.now() / 1000);
+    const missing: Record<string, number> = {};
+    for (const c of board.cards) {
+      const k = cardKey(c);
+      if (k !== "note:" && !(k in created)) missing[k] = now;
+    }
+    if (Object.keys(missing).length) remember(missing);
+  }, [board, created, createdLoaded, remember]);
   const createdText = (key: string | null) => (key && created[key] ? formatCreated(created[key]) : undefined);
   const [dialog, setDialog] = useState<DialogTarget | null>(null);
   const [suggest, setSuggest] = useState<{ status: "loading" } | { status: "ready"; items: Suggestions } | null>(null);
@@ -238,6 +249,8 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     });
 
   const acceptTriage = (card: Card, spot: Spot, t: Triaged, setting: Setting) => {
+    // Before the write: the new ID keeps the note's time.
+    remember({ [t.id]: created[cardKey(card)] ?? Math.floor(Date.now() / 1000) });
     apply((src) => {
       const b = parseBacklog(src);
       const fresh = b.cards.find((c) => c.column === "inbox" && c.raw === card.raw);
@@ -247,7 +260,6 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     }).then((ok) => {
       if (!ok) return;
       clearTriage(card);
-      remember({ [t.id]: created[cardKey(card)] ?? Math.floor(Date.now() / 1000) });
       setCardModel(dir, t.id, setting.model, setting.effort).catch((e) => errorToast("Could not save the model", e));
     });
   };
@@ -276,8 +288,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     } catch {
       // A stale card: let apply report it.
     }
-    if (textChanged && !(await apply((src) => saveCard(src, card, edit, withBody)))) return false;
-    // A note's key is its text: carry its created time over to the new text.
+    // A note's key is its text: carry its created time over to the new text, before the write.
     const was = created[cardKey(card)];
     if (textChanged && !card.id && was) {
       try {
@@ -287,6 +298,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
         // Stale: nothing to carry.
       }
     }
+    if (textChanged && !(await apply((src) => saveCard(src, card, edit, withBody)))) return false;
     if (setting && card.id) {
       await setCardModel(dir, card.id, setting.model, setting.effort).catch((e) => errorToast("Could not save the model", e));
     }
@@ -457,7 +469,8 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     if (text) {
       const at = Math.floor(Date.now() / 1000);
       const { title } = splitTitle(text);
-      apply((src) => addToInbox(src, text)).then((ok) => void (ok && remember({ [`note:${title.trim()}`]: at })));
+      remember({ [`note:${title.trim()}`]: at });
+      apply((src) => addToInbox(src, text));
     }
     setDraft("");
   };

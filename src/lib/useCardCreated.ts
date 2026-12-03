@@ -4,14 +4,21 @@ import { cardCreated, onBoardChanged, onRunnerChanged, recordCreated } from "./a
 export type Created = Record<string, number>;
 
 /** When each card of one project was created (unix seconds by card key), refreshed when the board or Baton's records change. */
-export function useCardCreated(dir: string | null): [Created, (entries: Created) => void] {
+export function useCardCreated(dir: string | null): [Created, (entries: Created) => void, boolean] {
   const [created, setCreated] = useState<Created>({});
+  // The project whose times have been read once: until then, a missing time is unknown, not new.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!dir) return setCreated({});
     try {
       const next = await cardCreated(dir);
-      setCreated((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
+      // Merge: a time remembered while this read was on its way stays.
+      setCreated((cur) => {
+        const merged = { ...cur, ...next };
+        return JSON.stringify(cur) === JSON.stringify(merged) ? cur : merged;
+      });
+      setLoadedFor(dir);
     } catch (e) {
       console.error("card created", e);
     }
@@ -19,6 +26,7 @@ export function useCardCreated(dir: string | null): [Created, (entries: Created)
 
   useEffect(() => {
     setCreated({});
+    setLoadedFor(null);
     load();
     const a = onRunnerChanged(() => load());
     const b = onBoardChanged((d) => d === dir && load());
@@ -38,5 +46,5 @@ export function useCardCreated(dir: string | null): [Created, (entries: Created)
     [dir],
   );
 
-  return [created, remember];
+  return [created, remember, !!dir && loadedFor === dir];
 }
