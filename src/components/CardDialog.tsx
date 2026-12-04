@@ -1,5 +1,5 @@
 import { useRef, useState, type RefObject } from "react";
-import { Check, Send, Sparkles, Trash2, X } from "lucide-react";
+import { Send, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@amit-kap/glaze/components/dialog";
 import {
@@ -517,11 +517,9 @@ function ProposalBody({
         )}
         <div className="flex flex-col-reverse gap-2 sm:flex-row">
           <Button variant="outline" onClick={onClose}>
-            <X />
             Cancel
           </Button>
           <Button onClick={accept}>
-            <Check />
             Accept
           </Button>
         </div>

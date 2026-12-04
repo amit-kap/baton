@@ -115,19 +115,20 @@ type HeaderId = ColumnId | "done";
 const STATUS: Record<HeaderId, { icon: LucideIcon; tint: string }> = {
   inbox: { icon: CircleDashed, tint: "text-muted-foreground" },
   open: { icon: Circle, tint: "text-muted-foreground" },
-  wip: { icon: CircleDot, tint: "text-severity-medium" },
-  done: { icon: CircleCheck, tint: "text-primary/70" },
-  needs: { icon: CircleAlert, tint: "text-destructive" },
+  wip: { icon: CircleDot, tint: "text-primary" },
+  done: { icon: CircleCheck, tint: "text-muted-foreground" },
+  needs: { icon: CircleAlert, tint: "text-severity-medium" },
 };
 
 const COLUMN = "flex min-w-44 flex-1 basis-0 flex-col rounded-lg bg-muted/40 transition-colors";
-const LIST = "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2 pt-0 [scrollbar-width:thin]";
+// Lanes (groups) sit 16 px apart, cards inside a lane 8 px apart.
+const LIST = "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-2 pt-0 [scrollbar-width:thin]";
 
 function ColumnHeader({ id, title, count, show, children }: { id: HeaderId; title: string; count: number; show?: boolean; children?: React.ReactNode }) {
   const { icon: Icon, tint } = STATUS[id];
   return (
     <div className="group/header flex h-10 shrink-0 items-center gap-2 pl-3 pr-2">
-      <Icon size={14} aria-hidden className={cn("shrink-0", tint)} />
+      <Icon size={16} aria-hidden className={cn("shrink-0", tint)} />
       <h2 className="text-sm font-medium">{title}</h2>
       <span className="text-sm text-muted-foreground tabular-nums">{count}</span>
       {children && (
@@ -588,7 +589,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                 }}
               >
                 {lane.group && (
-                  <h3 className="truncate px-1 pt-2 text-xs font-medium text-muted-foreground">{lane.group}</h3>
+                  <h3 className="truncate px-1 text-xs font-medium text-muted-foreground">{lane.group}</h3>
                 )}
                 {lane.cards.map((card, i) => {
                   const live = isLive(card);

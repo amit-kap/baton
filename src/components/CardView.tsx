@@ -104,7 +104,7 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
         </div>
       )}
       {title && <p className={cn("text-sm font-medium break-words", readOnly && "text-muted-foreground")}>{plain(title)}</p>}
-      <p title={body ? plain(body) : undefined} className={cn("line-clamp-4 break-words", entries.length > 0 && !(id || type || live) && "pr-6", (readOnly || checked) && "text-muted-foreground", checked && "line-through")}>
+      <p title={body ? plain(body) : undefined} className={cn("line-clamp-4 break-words text-pretty", entries.length > 0 && !(id || type || live) && "pr-6", (readOnly || checked) && "text-muted-foreground", checked && "line-through")}>
         {plain(text)}
       </p>
       {notes.length > 0 && (

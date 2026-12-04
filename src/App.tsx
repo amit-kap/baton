@@ -109,7 +109,7 @@ export default function App() {
           <ResizablePanel id="board" minSize="480px">
           <main className="flex h-full min-w-0 flex-col">
             <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-4 px-4">
-              {current && <h1 className="pointer-events-none shrink-0 text-sm font-medium">{current.name}</h1>}
+              {current && <h1 className="pointer-events-none shrink-0 text-base font-semibold">{current.name}</h1>}
               {dir && (
                 <ModelSelects
                   className="shrink-0"
