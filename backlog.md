@@ -10,9 +10,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ### Design pass
 Work in this order: D1 decides what the rest fixes, and D5 polishes only what is final. Skills are in `~/Personal/SharedContext/Skills/`.
 
-- [ ] **D3** `ux` Spacing, type and hierarchy cleanup
-  Run `ui-skills/baseline-ui`. Every spacing value on the 4px grid; clear hierarchy between project, group and card.
-  Done when no off-grid values remain and tests and build pass.
 - [ ] **D4** `ux` Stress test with worst-case data
   Run `emilkowalski/break-ui` on cards, lists and selects: long titles, 200 items, Hebrew and mixed RTL text, emoji, missing fields, zero items.
   Done when nothing overflows, clips or breaks.
