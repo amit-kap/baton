@@ -12,6 +12,7 @@ Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-03
 
+- **D5** `ux` Motion and feel pass. 44b9f3a
 - **D4** `ux` Stress test with worst-case data. b3386bc
 - **D3** `ux` Spacing, type and hierarchy cleanup. 01764cd
 - **D1** `ux` Ranked review of the whole interface. a5f4d94

@@ -10,11 +10,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ### Design pass
 Work in this order: D1 decides what the rest fixes, and D5 polishes only what is final. Skills are in `~/Personal/SharedContext/Skills/`.
 
-- [ ] **D5** `ux` Motion and feel pass
-  Run `emilkowalski/emil-design-eng` last, once layout and states are final. Report as its Before / After / Why table.
-  No motion on keyboard or high-frequency actions; respect reduced motion; buttons respond on press.
-  The agent applies its own table without waiting for Amit; he reviews the result in the app afterwards.
-  Done when every row in the table is in, or skipped with a reason, and checked in the app.
 - [ ] **D6** `ax` Write the design rules down
   Run `ui-skills/create-design-md` to write `DESIGN.md` from the finished UI, and point `AGENTS.md` at it, so later agents keep the same look.
   Done when `DESIGN.md` exists and `AGENTS.md` links it.
