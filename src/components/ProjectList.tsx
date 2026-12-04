@@ -80,7 +80,7 @@ export function ProjectList({ projects, selected, onSelect, states, footer }: Pr
                   className="h-auto flex-col items-stretch gap-1 p-2"
                 >
                   <span className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium">{p.name}</span>
+                    <span dir="auto" className="min-w-0 truncate text-sm font-medium">{p.name}</span>
                     <span className="ml-auto flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground">
                       <StatusDot state={DOT[states[p.path]?.mode ?? "stopped"]} />
                       {MODE_LABEL[states[p.path]?.mode ?? "stopped"]}
@@ -88,7 +88,7 @@ export function ProjectList({ projects, selected, onSelect, states, footer }: Pr
                   </span>
                   {meta(p) && <span className="truncate text-xs font-normal text-muted-foreground">{meta(p)}</span>}
                   {/* a <p>, not a <span>: the menu button truncates its last span to one line */}
-                  {p.next && <p className="line-clamp-2 text-xs font-normal text-muted-foreground">{p.next}</p>}
+                  {p.next && <p dir="auto" className="line-clamp-2 text-xs font-normal break-words text-muted-foreground">{p.next}</p>}
                 </SidebarMenuButton>
               </SidebarMenuItem>
             ))}

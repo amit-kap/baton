@@ -98,19 +98,19 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
     >
       {(id || type || live) && (
         <div className={cn("flex items-center gap-2 text-xs text-muted-foreground", entries.length > 0 && "pr-6")}>
-          {id && <span className="font-mono">{id}</span>}
-          {type && <span className="truncate">{type}</span>}
+          {id && <span className="shrink-0 font-mono">{id}</span>}
+          {type && <span className="min-w-0 truncate">{type}</span>}
           {live && <StatusDot state="busy" className="ml-auto" />}
         </div>
       )}
-      {title && <p className={cn("text-sm font-medium break-words", readOnly && "text-muted-foreground")}>{plain(title)}</p>}
-      <p title={body ? plain(body) : undefined} className={cn("line-clamp-4 break-words text-pretty", entries.length > 0 && !(id || type || live) && "pr-6", (readOnly || checked) && "text-muted-foreground", checked && "line-through")}>
+      {title && <p dir="auto" className={cn("line-clamp-3 text-sm font-medium break-words", readOnly && "text-muted-foreground")}>{plain(title)}</p>}
+      <p dir="auto" title={body ? plain(body) : undefined} className={cn("line-clamp-4 break-words text-pretty", entries.length > 0 && !(id || type || live) && "pr-6", (readOnly || checked) && "text-muted-foreground", checked && "line-through")}>
         {plain(text)}
       </p>
       {notes.length > 0 && (
         <ul className="flex flex-col gap-1 border-l border-border pl-2 text-xs text-muted-foreground">
           {notes.map((n, i) => (
-            <li key={i} className="break-words">
+            <li key={i} dir="auto" className="break-words">
               {plain(n.trim().replace(/^[-*+] /, ""))}
             </li>
           ))}
@@ -119,12 +119,12 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
       {marker && (
         <p className="flex items-center gap-1 text-xs text-muted-foreground">
           <marker.icon size={12} aria-hidden className="shrink-0" />
-          {marker.text}
+          <span className="min-w-0 truncate">{marker.text}</span>
         </p>
       )}
       {activity && (
         <p className="flex gap-2 text-xs text-muted-foreground">
-          <span className="line-clamp-2 min-w-0 break-words" title={activity.text}>{activity.text}</span>
+          <span dir="auto" className="line-clamp-2 min-w-0 break-words" title={activity.text}>{activity.text}</span>
           <Elapsed since={activity.since} />
         </p>
       )}

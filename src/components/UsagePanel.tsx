@@ -44,7 +44,7 @@ export function UsagePanel({ usage, config }: { usage: Usage; config: Config }) 
       <Bar name="5-hour" w={usage.fiveHour} />
       <Bar name="Weekly" w={usage.sevenDay} />
       <div className="flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
           {usage.asOf ? `As of ${time(usage.asOf)} · ${usage.source}` : "No usage seen yet"}
         </span>
         <Button

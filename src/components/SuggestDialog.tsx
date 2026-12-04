@@ -42,9 +42,9 @@ function Body({ items, onClose, onApply }: { items: Suggestions; onClose: () => 
       <ul className="flex min-h-0 flex-col gap-2 overflow-y-auto">
         {rows.map((r) => (
           <li key={r.id} className="flex items-center gap-3">
-            <span className="w-12 shrink-0 font-mono text-sm text-muted-foreground">{r.id}</span>
-            <span className="min-w-0 flex-1 truncate text-sm">{r.title}</span>
-            <ModelSelects model={r.model} effort={r.effort} onModel={(model) => patch(r.id, { model })} onEffort={(effort) => patch(r.id, { effort })} />
+            <span className="min-w-12 shrink-0 font-mono text-sm text-muted-foreground">{r.id}</span>
+            <span dir="auto" title={r.title} className="min-w-0 flex-1 truncate text-sm">{r.title}</span>
+            <ModelSelects className="shrink-0" model={r.model} effort={r.effort} onModel={(model) => patch(r.id, { model })} onEffort={(effort) => patch(r.id, { effort })} />
           </li>
         ))}
       </ul>

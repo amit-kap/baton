@@ -140,6 +140,15 @@ function ColumnHeader({ id, title, count, show, children }: { id: HeaderId; titl
   );
 }
 
+function Empty({ hint }: { hint?: string }) {
+  return (
+    <div className="flex flex-col items-center gap-1 px-2 py-6 text-center">
+      <p className="text-sm text-muted-foreground">No items found</p>
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
 const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-primary" />;
 
 export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null, liveRun = null, onAnswer }: Props) {
@@ -486,6 +495,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     >
       <ColumnHeader id="done" title="Done" count={done.length} />
       <div role="list" className={LIST}>
+        {done.length === 0 && <Empty />}
         {done.map((d) => (
           <CardView key={d.key} id={d.id} type={d.type} title={d.title} text={d.text} readOnly created={createdText(d.id)} onOpen={() => openDone(d)} />
         ))}
@@ -570,10 +580,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
         </ColumnHeader>
         <div role="list" className={LIST}>
           {count === 0 && !(isTarget && drop) && (
-            <div className="flex flex-col items-center gap-1 px-2 py-6 text-center">
-              <p className="text-sm text-muted-foreground">No items found</p>
-              {column === "inbox" && <p className="text-xs text-muted-foreground">click '+' to add an item</p>}
-            </div>
+            <Empty hint={column === "inbox" ? "click '+' to add an item" : undefined} />
           )}
           {ls.map((lane) => {
             const laneEnd = isTarget && drop?.beforeKey === null && drop.group === lane.group;
@@ -589,7 +596,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                 }}
               >
                 {lane.group && (
-                  <h3 className="truncate px-1 text-xs font-medium text-muted-foreground">{lane.group}</h3>
+                  <h3 dir="auto" title={lane.group} className="truncate px-1 text-xs font-medium text-muted-foreground">{lane.group}</h3>
                 )}
                 {lane.cards.map((card, i) => {
                   const live = isLive(card);

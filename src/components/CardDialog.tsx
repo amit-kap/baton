@@ -135,8 +135,8 @@ function ViewBody({ target, onClose, guard }: { target: Extract<DialogTarget, { 
         )}
       </DialogHeader>
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
-        <p className="text-base font-medium break-words whitespace-pre-wrap">{target.title}</p>
-        {target.body && <p className={cn(FIELD, "break-words whitespace-pre-wrap")}>{target.body}</p>}
+        <p dir="auto" className="text-base font-medium break-words whitespace-pre-wrap">{target.title}</p>
+        {target.body && <p dir="auto" className={cn(FIELD, "break-words whitespace-pre-wrap")}>{target.body}</p>}
         <Notes notes={target.notes} />
       </div>
       <DialogFooter>
@@ -155,7 +155,7 @@ function Notes({ notes }: { notes: string[] }) {
   return (
     <ul className="flex flex-col gap-2 border-l border-border pl-3 text-sm text-muted-foreground">
       {notes.map((n, i) => (
-        <li key={i} className="break-words">
+        <li key={i} dir="auto" className="break-words">
           {plain(n.trim().replace(/^[-*+] /, ""))}
         </li>
       ))}
@@ -196,7 +196,7 @@ function NewBody({ onClose, onAdd, guard }: { onClose: () => void; onAdd: (title
       <div className="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
         <Input
           autoFocus
-          aria-label="Title"
+          dir="auto" aria-label="Title"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           className={TITLE}
@@ -207,7 +207,7 @@ function NewBody({ onClose, onAdd, guard }: { onClose: () => void; onAdd: (title
             }
           }}
         />
-        <Textarea aria-label="Body" value={body} onChange={(e) => setBody(e.target.value)} className={BODY} />
+        <Textarea dir="auto" aria-label="Body" value={body} onChange={(e) => setBody(e.target.value)} className={BODY} />
       </div>
       <DialogFooter>
         <Button variant="outline" onClick={close}>
@@ -322,14 +322,14 @@ function EditBody({
         {card.id && <ModelSelects className="ml-auto" model={model} effort={effort} onModel={setModel} onEffort={setEffort} />}
       </DialogHeader>
       <div className="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
-        <Input ref={titleRef} aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} className={TITLE} onKeyDown={(e) => {
+        <Input ref={titleRef} dir="auto" aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} className={TITLE} onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
             save();
           }
         }} />
         {withBody ? (
-          <Textarea aria-label="Body" value={body} onChange={(e) => setBody(e.target.value)} className={BODY} />
+          <Textarea dir="auto" aria-label="Body" value={body} onChange={(e) => setBody(e.target.value)} className={BODY} />
         ) : (
           <>
             <Notes notes={card.extra} />
@@ -337,6 +337,7 @@ function EditBody({
               <div className="flex flex-col gap-2">
                 <Textarea
                   ref={answerRef}
+                  dir="auto"
                   aria-label="Answer"
                   value={answer}
                   onChange={(e) => setAnswer(e.target.value)}
@@ -489,7 +490,7 @@ function ProposalBody({
       <div className="-m-1 flex min-h-0 flex-col gap-4 overflow-y-auto p-1">
         {result.duplicateOf && <p className="text-sm text-muted-foreground">Duplicate of {result.duplicateOf}?</p>}
         <Input
-          aria-label="Title"
+          dir="auto" aria-label="Title"
           value={text}
           className={TITLE}
           onChange={(e) => {
@@ -503,7 +504,7 @@ function ProposalBody({
             }
           }}
         />
-        <Textarea aria-label="Body" value={body} onChange={(e) => setBody(e.target.value)} className={BODY} />
+        <Textarea dir="auto" aria-label="Body" value={body} onChange={(e) => setBody(e.target.value)} className={BODY} />
         {error && <p className="text-sm text-destructive">{error}</p>}
       </div>
       <DialogFooter className="sm:justify-between">
