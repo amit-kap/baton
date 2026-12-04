@@ -5,6 +5,7 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-04
+- `feat` The concept's version shows the current build number after every Baton commit. 506968f
 - `bug` Restarted items pick up fixes that landed on main while they waited. 00ae7f2
 - `ux` Model settings changed outside Baton show up when its window gets focus. 6f0984d
 - `feat` Fable is a model option for projects and items. 78d7bcd
