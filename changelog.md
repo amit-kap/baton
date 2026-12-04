@@ -11,6 +11,7 @@ Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-03
 
+- **D4** `ux` Stress test with worst-case data. b3386bc
 - **D3** `ux` Spacing, type and hierarchy cleanup. 01764cd
 - **D1** `ux` Ranked review of the whole interface. a5f4d94
 - **M1** `feat` Per-project default model and effort. e0c0d2d

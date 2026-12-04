@@ -10,9 +10,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ### Design pass
 Work in this order: D1 decides what the rest fixes, and D5 polishes only what is final. Skills are in `~/Personal/SharedContext/Skills/`.
 
-- [ ] **D4** `ux` Stress test with worst-case data
-  Run `emilkowalski/break-ui` on cards, lists and selects: long titles, 200 items, Hebrew and mixed RTL text, emoji, missing fields, zero items.
-  Done when nothing overflows, clips or breaks.
 - [ ] **D5** `ux` Motion and feel pass
   Run `emilkowalski/emil-design-eng` last, once layout and states are final. Report as its Before / After / Why table.
   No motion on keyboard or high-frequency actions; respect reduced motion; buttons respond on press.
