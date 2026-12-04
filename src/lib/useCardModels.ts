@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { cardModels, onRunnerChanged } from "./api";
 import type { CardSettings } from "./backlog";
 
-/** The stored model and effort of every card in one project, refreshed when they change. */
+/** The stored model and effort of every card in one project, refreshed when they change or the window gets focus. */
 export function useCardModels(dir: string | null): CardSettings {
   const [settings, setSettings] = useState<CardSettings>({});
 
@@ -20,8 +20,11 @@ export function useCardModels(dir: string | null): CardSettings {
     setSettings({});
     load();
     const unlisten = onRunnerChanged(() => load());
+    // An agent may change the settings file while Baton is in the background.
+    window.addEventListener("focus", load);
     return () => {
       unlisten.then((f) => f());
+      window.removeEventListener("focus", load);
     };
   }, [load]);
 
