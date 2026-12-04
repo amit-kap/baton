@@ -453,7 +453,7 @@ export function typesLine(board: Board): string | null {
 
 // ----- model and effort per card -----
 
-export const MODELS = ["haiku", "sonnet", "opus"] as const;
+export const MODELS = ["haiku", "sonnet", "opus", "fable"] as const;
 export const EFFORTS = ["low", "medium", "high"] as const;
 export type Model = (typeof MODELS)[number];
 export type Effort = (typeof EFFORTS)[number];

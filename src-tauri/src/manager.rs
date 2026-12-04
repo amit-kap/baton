@@ -248,13 +248,13 @@ fn state_file(home: &Path, project: &str) -> PathBuf {
     home.join("projects").join(format!("{name}.json"))
 }
 
-pub const TRIAGE_SCHEMA: &str = r#"{"type":"object","properties":{"type":{"type":"string","enum":["bug","ux","feat","ax","chore"]},"group":{"type":["string","null"]},"title":{"type":"string"},"body":{"type":"string"},"letter":{"type":"string"},"duplicateOf":{"type":["string","null"]},"model":{"type":"string","enum":["haiku","sonnet","opus"]},"effort":{"type":"string","enum":["low","medium","high"]}},"required":["type","group","title","body","letter","duplicateOf","model","effort"]}"#;
+pub const TRIAGE_SCHEMA: &str = r#"{"type":"object","properties":{"type":{"type":"string","enum":["bug","ux","feat","ax","chore"]},"group":{"type":["string","null"]},"title":{"type":"string"},"body":{"type":"string"},"letter":{"type":"string"},"duplicateOf":{"type":["string","null"]},"model":{"type":"string","enum":["haiku","sonnet","opus","fable"]},"effort":{"type":"string","enum":["low","medium","high"]}},"required":["type","group","title","body","letter","duplicateOf","model","effort"]}"#;
 
-pub const SUGGEST_SCHEMA: &str = r#"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"model":{"type":"string","enum":["haiku","sonnet","opus"]},"effort":{"type":"string","enum":["low","medium","high"]}},"required":["id","model","effort"]}}},"required":["items"]}"#;
+pub const SUGGEST_SCHEMA: &str = r#"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"model":{"type":"string","enum":["haiku","sonnet","opus","fable"]},"effort":{"type":"string","enum":["low","medium","high"]}},"required":["id","model","effort"]}}},"required":["items"]}"#;
 
 // ---------- the model and effort of each card ----------
 
-pub const MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
+pub const MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "fable"];
 pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 pub const DEFAULT_MODEL: &str = "sonnet";
 pub const DEFAULT_EFFORT: &str = "medium";
