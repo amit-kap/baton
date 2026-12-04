@@ -4,6 +4,10 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 
 Earlier entries were filled in from git history on 2026-12-03.
 
+## 2026-12-04
+- `ux` Model settings changed outside Baton show up when its window gets focus. 6f0984d
+- `feat` Fable is a model option for projects and items. 78d7bcd
+
 ## 2026-12-03
 
 - **M1** `feat` Per-project default model and effort. e0c0d2d
