@@ -120,7 +120,7 @@ const STATUS: Record<HeaderId, { icon: LucideIcon; tint: string }> = {
   needs: { icon: CircleAlert, tint: "text-severity-medium" },
 };
 
-const COLUMN = "flex min-w-44 flex-1 basis-0 flex-col rounded-lg bg-muted/40 transition-colors";
+const COLUMN = "flex min-w-44 flex-1 basis-0 flex-col rounded-lg bg-muted/40";
 // Lanes (groups) sit 16 px apart, cards inside a lane 8 px apart.
 const LIST = "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-2 pt-0 [scrollbar-width:thin]";
 
@@ -132,7 +132,7 @@ function ColumnHeader({ id, title, count, show, children }: { id: HeaderId; titl
       <h2 className="text-sm font-medium">{title}</h2>
       <span className="text-sm text-muted-foreground tabular-nums">{count}</span>
       {children && (
-        <div className={cn("ml-auto opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100", show && "opacity-100")}>
+        <div data-reveal className={cn("ml-auto opacity-0 transition-opacity duration-(--duration-fast)group-hover/header:opacity-100 focus-within:opacity-100", show && "opacity-100")}>
           {children}
         </div>
       )}

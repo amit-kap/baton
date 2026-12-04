@@ -13,3 +13,28 @@ textarea {
   user-select: text;
   -webkit-user-select: text;
 }
+
+/*
+ * Keyboard actions never animate (lib/inputMode.ts sets data-input). Dialogs
+ * and menus opened or closed by key appear and leave at once; focus moving
+ * across cards and revealed buttons snaps. Unlayered, so this beats the
+ * utilities. Pointer use keeps Glaze's motion, which already honours
+ * prefers-reduced-motion.
+ */
+:root[data-input="keyboard"]
+  :is(
+    [data-slot="dialog-content"],
+    [data-slot="dialog-overlay"],
+    [data-slot="alert-dialog-content"],
+    [data-slot="alert-dialog-overlay"],
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="tooltip-content"]
+  ) {
+  animation: none;
+}
+
+:root[data-input="keyboard"] :is([role="listitem"], [role="listitem"] *, [data-reveal]) {
+  transition: none;
+}

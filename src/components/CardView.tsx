@@ -88,7 +88,7 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
         }
       }}
       className={cn(
-        "group/card relative flex shrink-0 flex-col gap-2 rounded-md border border-border bg-card p-3 text-sm shadow-xs outline-none transition-colors",
+        "group/card relative flex shrink-0 flex-col gap-2 rounded-md border border-border bg-card p-3 text-sm shadow-xs outline-none transition-colors duration-(--duration-fast)",
         live && "border-primary/50",
         !fixed && "cursor-grab hover:border-(--control-hover-border) focus-visible:border-ring active:cursor-grabbing",
         fixed && !busy && "focus-visible:border-ring",
