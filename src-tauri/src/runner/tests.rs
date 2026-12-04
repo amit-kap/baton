@@ -14,7 +14,7 @@ struct Fixture {
 
 const BACKLOG: &str = "# Demo: backlog\n\n## Inbox\n\n## Open items\n\n### Work\n\n- [ ] **D1** `feat` Write hello.txt.\n- [ ] **D2** `bug` Second item.\n\n## Parked\n\n- later\n";
 const CHANGELOG: &str = "# Changelog\n\n- **D0** `feat` First thing.\n";
-const CONCEPT: &str = "---\nname: Demo\nstatus: develop\nopen: 2\nupdated: 2026-01-01\n---\n\n# Demo\n";
+const CONCEPT: &str = "---\nname: Demo\nstatus: develop\nversion: 1.0 (build 1)\nopen: 2\nupdated: 2026-01-01\n---\n\n# Demo\n";
 
 fn sh(dir: &Path, cmd: &str) {
     let st = Command::new("/bin/sh").args(["-c", cmd]).current_dir(dir).status().unwrap();
@@ -94,6 +94,7 @@ fn done_merges_one_commit_with_bookkeeping_and_pushes() {
     assert_eq!(backlog, BACKLOG.replace("- [ ] **D1** `feat` Write hello.txt.\n", ""));
     assert!(main_file(&f, "changelog.md").contains(&format!("- **D1** `feat` Write hello.txt. {work}\n- **D0**")));
     assert!(main_file(&f, "concept.md").contains("open: 1\n"));
+    assert!(main_file(&f, "concept.md").contains("version: 1.0 (build 3)\n"), "build = commits on main");
     assert!(landed(&f.project, "D1"));
     // Pushed, and cleaned up.
     let remote = git(&f.origin, &["rev-parse", "main"]).unwrap();
@@ -109,6 +110,7 @@ fn needs_input_parks_the_branch_and_asks_in_the_backlog() {
     assert_eq!(out, Outcome::NeedsInput { question: "Which colour?".into() });
     let backlog = main_file(&f, "backlog.md");
     assert!(backlog.contains("## Needs input\n\n- [ ] **D2** `bug` Second item.\n  - Question: Which colour?\n\n## Parked"), "{backlog}");
+    assert!(main_file(&f, "concept.md").contains("version: 1.0 (build 2)\n"), "the backlog commit counts too");
     assert!(branch_exists(&f.project, "baton/d2"));
     assert!(git(&f.project, &["show", "baton/d2:draft.txt"]).is_ok(), "WIP kept on the branch");
     assert!(!worktree_root(&f.project).join("d2").exists());

@@ -757,6 +757,17 @@ fn ops_worktree(project: &Path) -> Result<PathBuf, String> {
     Ok(ops)
 }
 
+/// The concept with its `version:` build number as it will be once the commit
+/// about to be made on top of `dir`'s HEAD lands (develop.md: commits on main).
+/// A concept with no `version:` field is left alone.
+fn set_build(concept: &str, dir: &Path) -> Result<String, String> {
+    let Some(v) = bookkeeping::header_field(concept, "version") else {
+        return Ok(concept.to_string());
+    };
+    let build = git(dir, &["rev-list", "--count", "HEAD"])?.parse::<u64>().map_err(|e| e.to_string())? + 1;
+    Ok(bookkeeping::set_header_field(concept, "version", &bookkeeping::with_build(&v, build)))
+}
+
 /// Commit an edit to backlog.md straight onto `main` (via `_ops`) and push.
 pub fn backlog_commit(project: &Path, message: &str, edit: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
     let _ = sync_from_origin(project);
@@ -776,6 +787,7 @@ pub fn backlog_commit(project: &Path, message: &str, edit: impl Fn(&str) -> Resu
         if let Ok(c) = fs::read_to_string(&concept) {
             let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&next).to_string());
             let c = bookkeeping::set_header_field(&c, "updated", &today());
+            let c = set_build(&c, &ops)?;
             let _ = fs::write(&concept, c);
         }
         let mut args: Vec<String> = commit_identity(project);
@@ -911,6 +923,7 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
         if let Ok(c) = fs::read_to_string(&concept_path) {
             let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&backlog).to_string());
             let c = bookkeeping::set_header_field(&c, "updated", &today());
+            let c = set_build(&c, &p.worktree)?;
             fs::write(&concept_path, c).map_err(|e| e.to_string())?;
         }
         git(&p.worktree, &["add", "-A"])?;

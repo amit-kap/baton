@@ -513,6 +513,35 @@ pub fn set_header_field(src: &str, key: &str, value: &str) -> String {
     d.join(&lines)
 }
 
+/// A field's value from the `---` header, if it is there.
+pub fn header_field(src: &str, key: &str) -> Option<String> {
+    let d = Doc::new(src);
+    if d.lines.first().map(|l| l.trim_end()) != Some("---") {
+        return None;
+    }
+    let close = (1..d.lines.len()).find(|&i| d.lines[i].trim_end() == "---")?;
+    (1..close).find_map(|i| {
+        let rest = d.lines[i].strip_prefix(key)?.trim_start().strip_prefix(':')?;
+        Some(rest.trim().to_string())
+    })
+}
+
+/// The concept's `version:` with its build number set to `build`:
+/// "1.2 (build 148)", or "build 148" for a tool with no version of its own.
+pub fn with_build(version: &str, build: u64) -> String {
+    let v = version.trim().trim_matches(|c| c == '"' || c == '\'');
+    let base = match v.find("(build") {
+        Some(at) => v[..at].trim(),
+        None if v.starts_with("build") => "",
+        None => v,
+    };
+    if base.is_empty() {
+        format!("build {build}")
+    } else {
+        format!("{base} (build {build})")
+    }
+}
+
 // -------------------------------------------------------------------- tests
 
 #[cfg(test)]
@@ -768,6 +797,19 @@ mod tests {
         // A key that only starts the same way is not matched.
         let out = set_header_field("---\nnext_step: a\n---\n", "next", "x");
         assert_eq!(out, "---\nnext_step: a\nnext: x\n---\n");
+    }
+
+    #[test]
+    fn build_number_in_the_version() {
+        assert_eq!(with_build("build 11", 42), "build 42");
+        assert_eq!(with_build("1.0", 148), "1.0 (build 148)");
+        assert_eq!(with_build("1.2 (build 140)", 148), "1.2 (build 148)");
+        assert_eq!(with_build("\"1.2 (build 140)\"", 148), "1.2 (build 148)");
+        assert_eq!(with_build("", 3), "build 3");
+        let c = "---\nname: Demo\nversion: 1.0\n---\nversion: body\n";
+        assert_eq!(header_field(c, "version").as_deref(), Some("1.0"));
+        assert_eq!(header_field(c, "open"), None);
+        assert_eq!(header_field("no header", "version"), None);
     }
 
     #[test]
