@@ -10,11 +10,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ### Design pass
 Work in this order: D1 decides what the rest fixes, and D5 polishes only what is final. Skills are in `~/Personal/SharedContext/Skills/`.
 
-- [ ] **D1** `ux` Ranked review of the whole interface
-  Run `jakubkrehel/better-interface` on the running app: accessibility, layout, writing, type, color, polish, motion.
-  Read-only. Output: one ranked report in `docs/ux-review.md`.
-  Findings Amit picks become new D items; D2–D5 absorb the ones in their scope.
-  Done when the report exists and Amit has picked what to fix.
 - [ ] **D2** `ux` Design every state of each screen
   Run `raphaelsalaja/states`: no projects, empty board, loading, runner failed, blocked and paused projects, a backlog that fails to parse, a file changed outside Baton, a long list.
   Done when each state has a designed view and was seen in the app.
@@ -33,6 +28,13 @@ Work in this order: D1 decides what the rest fixes, and D5 polishes only what is
   Done when `DESIGN.md` exists and `AGENTS.md` links it.
 
 ## Needs input
+
+- [ ] **D1** `ux` Ranked review of the whole interface
+  Run `jakubkrehel/better-interface` on the running app: accessibility, layout, writing, type, color, polish, motion.
+  Read-only. Output: one ranked report in `docs/ux-review.md`.
+  Findings Amit picks become new D items; D2–D5 absorb the ones in their scope.
+  Done when the report exists and Amit has picked what to fix.
+  - Question: The review is in docs/ux-review.md. Which findings should be fixed? Should they follow the suggested routing in the report: 1, 2, 4, 5, 8, 9 and 10 as a new accessibility D item, 3 and 11 into D2, 7, 12 and 14 into D4, 13 into D3, 15 into D5, and 6 to Glaze's Inbox? Options: Accept the suggested routing as is / Fix only the 7 HIGH findings now, as one new D item / I'll pick finding by finding.
 
 ## Parked
 - Replace `map.html`: ideas, research and develop in one app. After usage and several projects work.
