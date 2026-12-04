@@ -117,6 +117,28 @@ fn needs_input_parks_the_branch_and_asks_in_the_backlog() {
 }
 
 #[test]
+fn a_question_with_no_work_drops_the_branch() {
+    let f = fixture(Some("true"), agent("true", &verdict_line("needs_input", "", "Which colour?")));
+    let out = run(&f, "D2").unwrap();
+    assert!(matches!(out, Outcome::NeedsInput { .. }), "{out:?}");
+    assert!(!branch_exists(&f.project, "baton/d2"), "nothing to keep, so the next start begins from main");
+}
+
+#[test]
+fn a_parked_branch_picks_up_newer_main() {
+    // First run parks D2 with a draft, on the main of that moment.
+    let mut f = fixture(Some("test -f fix.txt && test -f draft.txt"), agent("echo draft > draft.txt", &verdict_line("needs_input", "", "Which colour?")));
+    assert!(matches!(run(&f, "D2").unwrap(), Outcome::NeedsInput { .. }));
+    // A fix lands on main while the card waits (like a fix to install).
+    sh(&f.project, "echo fixed > fix.txt && git add fix.txt && git commit -qm fix");
+    // The restart sees both the fix and its own draft.
+    f.settings.agent_cmd = agent("test -f fix.txt && test -f draft.txt && echo hi > hello.txt", &verdict_line("done", "Done.", ""));
+    let out = run(&f, "D2").unwrap();
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+    assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "hi\n");
+}
+
+#[test]
 fn red_verify_goes_to_needs_input() {
     let f = fixture(Some("echo nope && false"), agent("echo hi > hello.txt", &verdict_line("done", "x", "")));
     let out = run(&f, "D1").unwrap();

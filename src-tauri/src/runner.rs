@@ -678,6 +678,13 @@ fn ensure_worktree(project: &Path, p: &Paths) -> Result<(), String> {
     let wt = p.worktree.to_string_lossy().to_string();
     if branch_exists(project, &p.branch) {
         git(project, &["worktree", "add", "--quiet", &wt, &p.branch])?;
+        // A parked branch was cut from an older main: bring in what landed since
+        // (fixes to install or Verify included). On a conflict keep the old base;
+        // the rebase before publishing reports it.
+        let merged = git(&p.worktree, &["-c", "user.name=Baton", "-c", "user.email=baton@localhost", "merge", "--quiet", "--no-edit", "main"]);
+        if merged.is_err() {
+            let _ = git(&p.worktree, &["merge", "--abort"]);
+        }
     } else {
         git(project, &["worktree", "add", "--quiet", "-b", &p.branch, &wt, "main"])?;
     }
@@ -692,6 +699,18 @@ fn remove_worktree(project: &Path, p: &Paths, drop_branch: bool) {
     }
     let _ = git(project, &["worktree", "prune"]);
     if drop_branch {
+        let _ = git(project, &["branch", "-D", &p.branch]);
+    }
+}
+
+/// Stop for now: commit any work to the item's branch and remove the worktree.
+/// A branch with no work of its own is dropped, so the next start begins from main.
+fn park(project: &Path, p: &Paths, id: &str) {
+    if p.worktree.exists() {
+        let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
+    }
+    remove_worktree(project, p, false);
+    if git_ok(project, &["merge-base", "--is-ancestor", &p.branch, "main"]) {
         let _ = git(project, &["branch", "-D", &p.branch]);
     }
 }
@@ -715,10 +734,7 @@ fn commit_identity(project: &Path) -> Vec<String> {
 
 /// Park the item: WIP on its branch, worktree gone, card in Needs input with the question.
 fn to_needs_input(project: &Path, p: &Paths, id: &str, question: &str) -> Result<Outcome, String> {
-    if p.worktree.exists() {
-        let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
-    }
-    remove_worktree(project, p, false);
+    park(project, p, id);
     let q = question.replace('\n', " ");
     let q = if q.trim().is_empty() { "The run stopped without a question; see the run log.".to_string() } else { q };
     backlog_commit(project, &format!("{id}: needs input (Baton)"), |src| {
@@ -814,15 +830,13 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
     let result = match result {
         Ok(res) => res,
         Err(why) => {
-            let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
-            remove_worktree(project, &p, false);
+            park(project, &p, id);
             return Ok(Outcome::Interrupted { reason: why, limited: false, resets_at: None });
         }
     };
     let _ = fs::write(p.run_dir.join("verdict.json"), serde_json::to_string_pretty(&result.verdict).unwrap_or_default());
     if result.limited {
-        let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
-        remove_worktree(project, &p, false);
+        park(project, &p, id);
         return Ok(Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: result.resets_at });
     }
     let verdict = match (result.verdict, result.problem) {
@@ -830,8 +844,7 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
         (None, problem) => {
             let why = problem.unwrap_or_else(|| "run ended without a verdict".into());
             if r.attempt < 2 {
-                let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
-                remove_worktree(project, &p, false);
+                park(project, &p, id);
                 return Ok(Outcome::Interrupted { reason: why, limited: false, resets_at: None });
             }
             return to_needs_input(project, &p, id, &format!("The run failed twice: {why}"));
