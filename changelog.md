@@ -10,6 +10,7 @@ Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-03
 
+- **D1** `ux` Ranked review of the whole interface. a5f4d94
 - **M1** `feat` Per-project default model and effort. e0c0d2d
 - **X1** `ux` Remove Open label and add empty-column placeholders. d5cc9f1
 - **A4** The Inbox column's + button is now always visible instead of appearing only on hover. b017cb3
