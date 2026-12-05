@@ -5,6 +5,7 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-05
+- `ux` Sidebar rows show the state as one icon beside the name; the row menu is on the name's line. 37e1638
 - `ux` Buttons in bars use Glaze's default size (28 px), so the hover fill is not tight around the icon. f0a5cbf
 - **D17** `ux` Traffic lights level with the sidebar toolbar; runner messages only in the status bar; a row never repeats its group heading; top-bar dropdowns name their choice. 9d81621
 - `ux` After Baton rebuilds itself the top bar says "Baton was rebuilt and reopened", not "Updated"; sidebar rows show states only. 3209789
