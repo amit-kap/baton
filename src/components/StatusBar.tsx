@@ -96,7 +96,7 @@ export function StatusBar({ usage, config, status, onSettings }: Props) {
         </div>
       )}
       <div className="ml-auto flex min-w-0 items-center gap-1">
-        {status && <StatusLabel status={status} long className="mr-2" />}
+        {status && <StatusLabel status={status} className="mr-2" />}
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Theme" className="text-muted-foreground" />} />}>

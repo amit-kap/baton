@@ -32,7 +32,7 @@ import { GROUPS, GROUP_LABEL, SORTS, SORT_LABEL, arrange, type GroupKey, type So
 import { agoLong, ago } from "../lib/time";
 import type { ProjectStats } from "../lib/useProjectStats";
 import { LiveGlyph } from "./ui/LiveGlyph";
-import { StatusLabel, runStatus } from "./RunStatus";
+import { StatusIcon, runStatus } from "./RunStatus";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
 
 const SORT_KEY = "baton.sort";
@@ -121,8 +121,8 @@ function Row({
     }
   };
 
-  // Every row has the same two lines, whatever the project's state or data:
-  // the name with its state, then branch, open items and last change. The menu has its own place at the end of line two.
+  // Every row has the same two lines, whatever the project's state or data: the name with its state as one icon
+  // beside it, then branch, open items and last change. The menu has its own place at the end of the name's line.
   return (
     <SidebarMenuItem
       onContextMenu={(e) => {
@@ -132,13 +132,13 @@ function Row({
       }}
     >
       <SidebarMenuButton isActive={active} onClick={onSelect} title={project.path} className="h-auto flex-col items-stretch gap-0 px-2 py-1">
-        <span className="flex h-6 items-center gap-2">
-          <span dir="auto" title={project.name} className="min-w-0 flex-1 truncate text-left text-sm font-medium">
+        <span className="flex h-6 items-center gap-2 pr-6">
+          <span dir="auto" title={project.name} className="min-w-0 truncate text-left text-sm font-medium">
             {project.name}
           </span>
-          {status && <StatusLabel status={status} className="max-w-[50%] shrink-0 font-normal" />}
+          {status && <StatusIcon status={status} />}
         </span>
-        <span className="flex h-6 items-center gap-1 pr-6 text-xs font-normal text-muted-foreground">
+        <span className="flex h-6 items-center gap-1 text-xs font-normal text-muted-foreground">
           <span
             data-status={branchOff ? "needs" : undefined}
             title={branchOff ? "Not on main: board edits won't run" : undefined}
@@ -162,7 +162,7 @@ function Row({
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger
           render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${project.name}`} />}
-          className="absolute right-1 bottom-1 opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 data-popup-open:opacity-100"
+          className="absolute top-1 right-1 opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 data-popup-open:opacity-100"
         >
           <Ellipsis />
         </DropdownMenuTrigger>

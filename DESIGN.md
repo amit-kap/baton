@@ -117,9 +117,9 @@ An action that belongs to one column lives at the end of that column's header: N
 
 The status bar holds usage on the left, and on the right the open project's message, the theme, settings and build. Every message from the runner goes there and nowhere else: what it is doing, why it is blocked, how the last run ended.
 
-Say a thing once. A sidebar row sits under a group heading (Running, Needs you, Idle), so its state label gives the detail (which items, how many questions, Blocked) and never repeats the heading. A count shown in one place is not repeated in another.
+Say a thing once. A sidebar row sits under a group heading (Running, Needs you, Idle), so it shows only an icon for its state and never repeats the heading in words. A count shown in one place is not repeated in another.
 
-A sidebar row has the same two lines in every state: the name with the runner's state beside it, then branch, open count and last change. The row's menu button appears on hover in space the second line keeps free, so it never covers a value. A number never stands without its unit or label.
+A sidebar row has the same two lines in every state: the name with its state as one icon right beside it (the words are in the icon's tooltip), then branch, open count and last change. The row's menu button appears on hover at the end of the name's line, in space that line keeps free, so it never covers a value. A number never stands without its unit or label.
 
 Board columns run Inbox, Open, In progress, Done, Needs input. They share the width equally, can be resized, and keep a minimum width; a narrow window scrolls the board sideways. Groups inside a column sit further apart than cards inside a group.
 
