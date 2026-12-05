@@ -1,23 +1,27 @@
-import { GitBranch } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { CircleAlert, FolderPlus, RotateCw } from "lucide-react";
+import { Button } from "@amit-kap/glaze/components/button";
 import { SidebarProvider } from "@amit-kap/glaze/components/sidebar";
 import { Toaster } from "@amit-kap/glaze/components/toast";
 import { Spinner } from "@amit-kap/glaze/components/spinner";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@amit-kap/glaze/components/resizable";
 import { Board } from "./components/Board";
 import { ProjectList } from "./components/ProjectList";
-import { RunControls } from "./components/RunControls";
-import { UsagePanel } from "./components/UsagePanel";
-import { ModelSelects } from "./components/ModelSelects";
-import { listProjects, onBoardChanged, projectsRoot, runnerAnswer, runnerStop, setCardModel, type Project, type ProjectState } from "./lib/api";
+import { SettingsDialog } from "./components/SettingsDialog";
+import { StatusBar } from "./components/StatusBar";
+import { TopBar } from "./components/TopBar";
+import { addProject, listProjects, onBoardChanged, pickFolder, projectsRoot, runnerAnswer, runnerStop, setCardModel, type Project, type ProjectState } from "./lib/api";
 import { PROJECT_KEY, projectSetting, type Effort, type Model } from "./lib/backlog";
+import { groupOf } from "./lib/projectList";
 import { useCardModels } from "./lib/useCardModels";
+import { useProjectStats } from "./lib/useProjectStats";
 import { useRunner } from "./lib/useRunner";
 import { useBoard } from "./lib/useBoard";
 import { errorToast } from "./lib/notify";
 
 const STORAGE_KEY = "baton.project";
 const LAYOUT_KEY = "baton.layout";
+const NO_PROJECTS: Project[] = [];
 
 /** The sidebar width Amit last dragged to, if any. */
 function savedLayout() {
@@ -33,10 +37,13 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [dir, setDir] = useState<string | null>(null);
   const [initialLayout] = useState(savedLayout);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [actions, setActions] = useState<HTMLDivElement | null>(null);
 
   const loadProjects = useCallback(async () => {
     try {
       const list = await listProjects(await projectsRoot());
+      setError(null);
       setProjects(list);
       setDir((cur) => {
         const want = cur ?? localStorage.getItem(STORAGE_KEY);
@@ -64,10 +71,12 @@ export default function App() {
     setDir(path);
   };
 
+  const list = projects ?? NO_PROJECTS;
   const board = useBoard(dir);
-  const current = projects?.find((p) => p.path === dir);
-  const { snap } = useRunner((projects ?? []).map((p) => p.path));
+  const current = list.find((p) => p.path === dir);
+  const { snap } = useRunner(list.map((p) => p.path));
   const states: Record<string, ProjectState> = Object.fromEntries((snap?.projects ?? []).map((s) => [s.path, s]));
+  const stats = useProjectStats(list);
   const runState = dir ? states[dir] : undefined;
   // The project's default model and effort; items without their own setting use it.
   const projectModel = projectSetting(useCardModels(dir));
@@ -82,81 +91,107 @@ export default function App() {
       throw e;
     }
   };
+  const add = async () => {
+    try {
+      const path = await pickFolder();
+      if (!path) return;
+      await addProject(path);
+      await loadProjects();
+      choose(path);
+    } catch (e) {
+      errorToast("Could not add the project", e);
+    }
+  };
+
+  // Across all projects, for the status bar: who is working, who waits for Amit.
+  const groups = list.map((p) => ({ path: p.path, group: groupOf(p, states[p.path], stats[p.path]) }));
+  const working = groups.filter((g) => g.group === "running");
+  const waiting = groups.filter((g) => g.group === "needs");
+  /** The next project of a kind after the open one, so repeated clicks walk through them. */
+  const jump = (of: typeof groups) => () => {
+    if (!of.length) return;
+    const at = of.findIndex((g) => g.path === dir);
+    choose(of[(at + 1) % of.length].path);
+  };
+
+  const hasSidebar = list.length > 0;
 
   return (
     <Toaster>
-      <SidebarProvider className="h-full min-h-0">
-        <ResizablePanelGroup
-          orientation="horizontal"
-          defaultLayout={initialLayout}
-          onLayoutChanged={(l) => localStorage.setItem(LAYOUT_KEY, JSON.stringify(l))}
-          className="bg-background text-foreground"
-        >
-          {projects && projects.length > 0 && (
-            <>
-              <ResizablePanel id="sidebar" defaultSize="256px" minSize="200px" maxSize="480px">
-                <ProjectList
-                  projects={projects}
-                  selected={dir}
-                  onSelect={choose}
-                  states={states}
-                  footer={snap && <UsagePanel usage={snap.usage} config={snap.config} />}
-                />
-              </ResizablePanel>
-              <ResizableHandle />
-            </>
-          )}
-          <ResizablePanel id="board" minSize="480px">
-          <main className="flex h-full min-w-0 flex-col">
-            <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-4 px-4">
-              {current && <h1 dir="auto" title={current.name} className="pointer-events-none min-w-0 max-w-64 truncate text-base font-semibold">{current.name}</h1>}
-              {dir && (
-                <ModelSelects
-                  className="shrink-0"
-                  model={projectModel.model}
-                  effort={projectModel.effort}
-                  onModel={(m) => saveProjectModel(m, projectModel.effort)}
-                  onEffort={(e) => saveProjectModel(projectModel.model, e)}
-                />
-              )}
-              {board.branch && board.branch !== "main" && (
-                <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-                  <GitBranch size={12} aria-hidden className="shrink-0" />
-                  <span className="truncate">On {board.branch}: board edits are not on main and won't run</span>
-                </p>
-              )}
-              {dir && (
-                <div className="ml-auto min-w-0">
-                  <RunControls dir={dir} state={runState} />
-                </div>
-              )}
-            </header>
-            {error || board.error ? (
-              <p className="p-4 text-sm text-destructive">{error ?? board.error}</p>
-            ) : projects && !projects.length ? (
-              <p className="p-4 text-sm text-muted-foreground">No develop projects found.</p>
-            ) : board.loading || !projects ? (
-              <div className="flex flex-1 items-center justify-center">
-                <Spinner />
-              </div>
-            ) : board.backlog === null ? (
-              <p className="p-4 text-sm text-muted-foreground">This project has no backlog.md.</p>
-            ) : (
-              <Board
-                backlog={board.backlog}
-                changelog={board.changelog}
-                apply={board.apply}
-                dir={dir ?? ""}
-                onStopNow={() => dir && runnerStop(dir).catch((e) => errorToast("Could not stop", e))}
-                liveId={runState?.current?.itemId ?? null}
-                liveRun={runState?.current ?? null}
-                onAnswer={answer}
-              />
+      <div className="flex h-full flex-col bg-background text-foreground">
+        <SidebarProvider className="min-h-0 flex-1">
+          <ResizablePanelGroup orientation="horizontal" defaultLayout={initialLayout} onLayoutChanged={(l) => localStorage.setItem(LAYOUT_KEY, JSON.stringify(l))}>
+            {hasSidebar && (
+              <>
+                <ResizablePanel id="sidebar" defaultSize="264px" minSize="216px" maxSize="480px">
+                  <ProjectList projects={list} selected={dir} onSelect={choose} states={states} stats={stats} onChanged={loadProjects} />
+                </ResizablePanel>
+                <ResizableHandle />
+              </>
             )}
-          </main>
-          </ResizablePanel>
-        </ResizablePanelGroup>
-      </SidebarProvider>
+            <ResizablePanel id="board" minSize="480px">
+              <main className="flex h-full min-w-0 flex-col gap-2">
+                <TopBar
+                  project={current}
+                  branch={board.branch}
+                  state={runState}
+                  setting={projectModel}
+                  onSetting={saveProjectModel}
+                  actionsRef={setActions}
+                  inset={!hasSidebar}
+                />
+                {error || board.error ? (
+                  <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-4 p-4 text-center">
+                    <CircleAlert aria-hidden className="size-5 text-destructive" />
+                    <p className="max-w-md text-sm break-words select-text">{error ?? board.error}</p>
+                    <Button variant="outline" size="sm" onClick={() => (error ? void loadProjects() : board.reload())}>
+                      <RotateCw />
+                      Try again
+                    </Button>
+                  </div>
+                ) : projects && !projects.length ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-4">
+                    <p className="text-sm text-muted-foreground">No projects yet</p>
+                    <Button variant="outline" size="sm" onClick={() => void add()}>
+                      <FolderPlus />
+                      Add a project
+                    </Button>
+                  </div>
+                ) : board.loading || !projects ? (
+                  <div className="flex flex-1 items-center justify-center">
+                    <Spinner />
+                  </div>
+                ) : board.backlog === null ? (
+                  <p className="flex flex-1 items-center justify-center p-4 text-sm text-muted-foreground">This project has no backlog.md</p>
+                ) : (
+                  <Board
+                    backlog={board.backlog}
+                    changelog={board.changelog}
+                    apply={board.apply}
+                    dir={dir ?? ""}
+                    onStopNow={() => dir && runnerStop(dir).catch((e) => errorToast("Could not stop", e))}
+                    running={runState?.running}
+                    maxItems={runState?.maxItems}
+                    mode={runState?.mode}
+                    actionsSlot={actions}
+                    onAnswer={answer}
+                  />
+                )}
+              </main>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </SidebarProvider>
+        <StatusBar
+          usage={snap?.usage ?? null}
+          config={snap?.config ?? null}
+          running={working.length}
+          needsYou={waiting.length}
+          onShowRunning={jump(working)}
+          onShowNeedsYou={jump(waiting)}
+          onSettings={() => setSettingsOpen(true)}
+        />
+        {snap && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} config={snap.config} onProjectsChanged={loadProjects} />}
+      </div>
     </Toaster>
   );
 }

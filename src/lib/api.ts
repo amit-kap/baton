@@ -14,6 +14,18 @@ export interface Project {
   updated: string | null;
   /** When `origin/main` last moved (a push), unix seconds. */
   pushed: number | null;
+  /** The checked-out branch; null when detached or not a git folder. */
+  branch: string | null;
+  /** When backlog.md last changed on disk, unix seconds; null without a backlog.md. */
+  backlogChanged: number | null;
+  /** Added by hand, not found as a develop project under the Projects folder. */
+  added: boolean;
+}
+
+/** A project hidden from Baton's list; its files are untouched. */
+export interface HiddenProject {
+  name: string;
+  path: string;
 }
 
 export interface BoardFiles {
@@ -24,6 +36,14 @@ export interface BoardFiles {
 
 export const projectsRoot = () => invoke<string>("projects_root");
 export const listProjects = (root: string) => invoke<Project[]>("list_projects", { root });
+/** Opens the system folder picker; null when cancelled. */
+export const pickFolder = () => invoke<string | null>("pick_folder");
+/** Lists a folder that holds a backlog.md as a project. Fails with a readable message otherwise. */
+export const addProject = (path: string) => invoke<void>("add_project", { path });
+/** Hides a project from the list (or forgets one added by hand). Never touches its files. */
+export const removeProject = (path: string) => invoke<void>("remove_project", { path });
+export const restoreProject = (path: string) => invoke<void>("restore_project", { path });
+export const hiddenProjects = () => invoke<HiddenProject[]>("hidden_projects");
 export const readBoard = (dir: string) => invoke<BoardFiles>("read_board", { dir });
 /** Fails with "conflict: …" if backlog.md no longer holds `expected`. */
 export const writeBacklog = (dir: string, expected: string, content: string) =>
@@ -47,7 +67,12 @@ export interface Current {
 export interface ProjectState {
   path: string;
   mode: Mode;
+  /** The first running item; kept for callers that show one. */
   current: Current | null;
+  /** Every item being worked on now, oldest first. */
+  running: Current[];
+  /** How many items this project may work on at once (1 to 3). */
+  maxItems: number;
   blockedItem: string | null;
   message: string | null;
   resumeOffer: boolean;
@@ -87,6 +112,7 @@ export const runnerPause = (dir: string) => invoke<void>("runner_pause", { dir }
 export const runnerStop = (dir: string) => invoke<void>("runner_stop", { dir });
 export const runnerAnswer = (dir: string, id: string, answer: string) => invoke<void>("runner_answer", { dir, id, answer });
 export const runnerSetConfig = (config: Config) => invoke<void>("runner_set_config", { config });
+export const runnerSetMaxItems = (dir: string, maxItems: number) => invoke<void>("runner_set_max_items", { dir, maxItems });
 export const runnerRefreshUsage = () => invoke<void>("runner_refresh_usage");
 export const openPath = (path: string) => invoke<void>("open_path", { path });
 export const onRunnerChanged = (fn: () => void): Promise<UnlistenFn> => listen("runner-changed", () => fn());
@@ -117,3 +143,17 @@ export const cardCreated = (dir: string) => invoke<Record<string, number>>("card
 /** The first time recorded for a key wins. */
 export const recordCreated = (dir: string, entries: Record<string, number>) =>
   invoke<void>("record_created", { dir, entries });
+
+// ---------- updated times ----------
+
+/** What a card looked like when it last changed, and when (unix seconds). */
+export interface Stamp {
+  sig: string;
+  at: number;
+}
+
+/** Stamps by card key (`C31` or `note:<text>`). */
+export const cardUpdated = (dir: string) => invoke<Record<string, Stamp>>("card_updated", { dir });
+/** The newest stamp for a key wins; `drop` forgets keys that left the board. */
+export const recordUpdated = (dir: string, entries: Record<string, Stamp>, drop: string[] = []) =>
+  invoke<void>("record_updated", { dir, entries, drop });

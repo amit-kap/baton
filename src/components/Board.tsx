@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowUpToLine,
   Ban,
@@ -7,11 +8,13 @@ import {
   CircleCheck,
   CircleDashed,
   CircleDot,
+  Columns3,
   Cpu,
   FolderInput,
   FolderOpen,
   Gauge,
   Inbox,
+  ListOrdered,
   MessageSquareReply,
   OctagonX,
   Pause,
@@ -25,7 +28,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
+import { Kbd } from "@amit-kap/glaze/components/kbd";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@amit-kap/glaze/components/resizable";
 import { Spinner } from "@amit-kap/glaze/components/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
 import { toast } from "@amit-kap/glaze/components/toast";
 import { cn } from "@amit-kap/glaze/lib/utils";
 import {
@@ -35,6 +41,7 @@ import {
   TYPES,
   addToInbox,
   deleteCard,
+  doneStats,
   moveCard,
   parseBacklog,
   parseChangelog,
@@ -55,13 +62,15 @@ import {
   type Triaged,
   type TriageResult,
   cardKey,
-  formatCreated,
   splitTitle,
 } from "../lib/backlog";
-import { PHASE_LABEL } from "./RunControls";
-import { openPath, type Current, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
+import { MODE_LABEL } from "./RunControls";
+import { openPath, type Current, type Mode, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
 import { useCardModels } from "../lib/useCardModels";
 import { useCardCreated } from "../lib/useCardCreated";
+import { useCardUpdated } from "../lib/useCardUpdated";
+import { Counters, type Counter } from "./Counters";
+import { LiveGlyph } from "./ui/LiveGlyph";
 import { CardView } from "./CardView";
 import { CardDialog, type DialogTarget, type Setting, type Spot } from "./CardDialog";
 import { SuggestDialog, type Suggestions } from "./SuggestDialog";
@@ -77,10 +86,13 @@ interface Props {
   dir: string;
   /** Stop the runner's current item now. */
   onStopNow?: () => void;
-  /** The item the runner is working on: shown in WIP, fixed in place. */
-  liveId?: string | null;
-  /** The live item's step, what the agent is doing, and when it started. */
-  liveRun?: Current | null;
+  /** The items the runner is working on: shown in WIP, fixed in place, each with its step and since when. */
+  running?: Current[];
+  /** How many items this project works on at once. */
+  maxItems?: number;
+  mode?: Mode;
+  /** Where in the top bar the board's own buttons go. */
+  actionsSlot?: HTMLElement | null;
   onAnswer?: (id: string, answer: string) => Promise<void>;
 }
 
@@ -112,48 +124,66 @@ interface Lane {
 
 type HeaderId = ColumnId | "done";
 
-const STATUS: Record<HeaderId, { icon: LucideIcon; tint: string }> = {
-  inbox: { icon: CircleDashed, tint: "text-muted-foreground" },
-  open: { icon: Circle, tint: "text-muted-foreground" },
-  wip: { icon: CircleDot, tint: "text-primary" },
-  done: { icon: CircleCheck, tint: "text-muted-foreground" },
-  needs: { icon: CircleAlert, tint: "text-severity-medium" },
+const STATUS: Record<HeaderId, LucideIcon> = {
+  inbox: CircleDashed,
+  open: Circle,
+  wip: CircleDot,
+  done: CircleCheck,
+  needs: CircleAlert,
 };
 
-const COLUMN = "flex min-w-44 flex-1 basis-0 flex-col rounded-lg bg-muted/40";
+/** Left to right. */
+const ORDER: HeaderId[] = ["inbox", "open", "wip", "done", "needs"];
+const EQUAL = Object.fromEntries(ORDER.map((id) => [id, 100 / ORDER.length]));
+const WIDTHS_KEY = "baton.columns";
+
+type GroupRef = Extract<ComponentProps<typeof ResizablePanelGroup>["groupRef"], { current: unknown }>;
+
+/** The column widths Amit last dragged to, if any. */
+function savedWidths(): Record<string, number> | undefined {
+  try {
+    const v = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "null");
+    return v && ORDER.every((id) => typeof v[id] === "number") ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const uneven = (l: Record<string, number> | undefined) => !!l && ORDER.some((id) => Math.abs((l[id] ?? 0) - 100 / ORDER.length) > 0.5);
+
+const COLUMN = "status-surface flex h-full min-w-0 flex-col rounded-lg transition-shadow duration-(--duration-fast)";
 // Lanes (groups) sit 16 px apart, cards inside a lane 8 px apart.
 const LIST = "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-2 pt-0 [scrollbar-width:thin]";
 
-function ColumnHeader({ id, title, count, show, children }: { id: HeaderId; title: string; count: number; show?: boolean; children?: React.ReactNode }) {
-  const { icon: Icon, tint } = STATUS[id];
+function ColumnHeader({ id, title, count, live }: { id: HeaderId; title: string; count: number; live?: boolean }) {
+  const Icon = STATUS[id];
   return (
-    <div className="group/header flex h-10 shrink-0 items-center gap-2 pl-3 pr-2">
-      <Icon size={16} aria-hidden className={cn("shrink-0", tint)} />
-      <h2 className="text-sm font-medium">{title}</h2>
-      <span className="text-sm text-muted-foreground tabular-nums">{count}</span>
-      {children && (
-        <div data-reveal className={cn("ml-auto opacity-0 transition-opacity duration-(--duration-fast)group-hover/header:opacity-100 focus-within:opacity-100", show && "opacity-100")}>
-          {children}
-        </div>
-      )}
+    <div className="flex h-10 shrink-0 items-center gap-2 px-3">
+      {live ? <LiveGlyph className="mx-0.5 text-status" /> : <Icon size={16} aria-hidden className="shrink-0 text-status" />}
+      <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
+      <span className="rounded-full bg-status/15 px-2 text-xs/5 font-medium text-status tabular-nums">{count}</span>
     </div>
   );
 }
 
-function Empty({ hint }: { hint?: string }) {
-  return (
-    <div className="flex flex-col items-center gap-1 px-2 py-6 text-center">
-      <p className="text-sm text-muted-foreground">No items found</p>
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-    </div>
-  );
-}
+// On a tinted column the muted grey falls just under 4.5:1 in light mode, so text set straight on a column is a shade stronger.
+const Empty = () => <p className="px-2 py-6 text-center text-sm text-foreground/70">No items</p>;
 
-const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-primary" />;
+/** A question the runner left for Amit under an item. */
+const QUESTION = /^\s*[-*+] Question:/i;
 
-export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null, liveRun = null, onAnswer }: Props) {
+const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-status" />;
+
+const NONE: Current[] = [];
+
+export function Board({ backlog, changelog, apply, dir, onStopNow, running = NONE, maxItems = 1, mode = "stopped", actionsSlot = null, onAnswer }: Props) {
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
   const done = useMemo(() => (changelog ? parseChangelog(changelog, 20) : []), [changelog]);
+  const finished = useMemo(() => (changelog ? doneStats(changelog) : { total: 0, today: 0, week: 0 }), [changelog]);
+  const groupRef: GroupRef = useRef(null);
+  const [initialWidths] = useState(savedWidths);
+  const [widths, setWidths] = useState(initialWidths);
+  const equalWidths = () => groupRef.current?.setLayout(EQUAL);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
   const [triages, setTriages] = useState<Record<string, Triage>>({});
@@ -170,12 +200,14 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     }
     if (Object.keys(missing).length) remember(missing);
   }, [board, created, createdLoaded, remember]);
-  const createdText = (key: string | null) => (key && created[key] ? formatCreated(created[key]) : undefined);
+  const updated = useCardUpdated(dir, board, created, createdLoaded);
   const [dialog, setDialog] = useState<DialogTarget | null>(null);
   const [suggest, setSuggest] = useState<{ status: "loading" } | { status: "ready"; items: Suggestions } | null>(null);
 
-  const isLive = (c: Card) =>
-    !!liveId && (c.column === "open" || c.column === "wip") && c.id?.toLowerCase() === liveId.toLowerCase();
+  /** The run working on this card now, if any. */
+  const runOf = (c: Card) =>
+    (c.column === "open" || c.column === "wip") && c.id ? running.find((r) => r.itemId.toLowerCase() === c.id!.toLowerCase()) ?? null : null;
+  const isLive = (c: Card) => !!runOf(c);
   const lanes = (column: ColumnId): Lane[] => {
     const cards =
       column === "wip"
@@ -279,9 +311,22 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
   const columnTitle = (c: ColumnId) => COLUMNS.find((x) => x.id === c)!.title;
 
   const openCard = (card: Card, column: ColumnId, live: boolean, focusAnswer = false) => {
-    if (live) {
+    const run = runOf(card);
+    if (live && run) {
       const { model, effort } = settingFor(settings, card.id);
-      setDialog({ kind: "view", id: card.id, type: card.type, column: "In progress", title: card.text, body: card.body, notes: [], setting: { model, effort }, created: created[cardKey(card)] });
+      setDialog({
+        kind: "view",
+        id: card.id,
+        type: card.type,
+        column: "In progress",
+        title: card.text,
+        body: card.body,
+        notes: [],
+        setting: { model, effort },
+        created: created[cardKey(card)],
+        updated: updated[cardKey(card)],
+        running: { phase: run.phase, attempt: run.attempt, since: run.startedAt, detail: run.detail },
+      });
     } else {
       setDialog({ kind: "edit", card, column, focusAnswer });
     }
@@ -316,8 +361,14 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
   };
 
   const proposal = Object.values(triages).find((t) => t.status === "proposal");
+  // An open view of a running item follows the run; when the run ends it keeps the last step it saw.
+  const followed = dialog?.kind === "view" && dialog.running ? running.find((r) => r.itemId.toLowerCase() === dialog.id?.toLowerCase()) : undefined;
+  const shown: DialogTarget | null =
+    dialog?.kind === "view" && followed
+      ? { ...dialog, running: { phase: followed.phase, attempt: followed.attempt, since: followed.startedAt, detail: followed.detail } }
+      : dialog;
   const target: DialogTarget | null =
-    dialog ?? (proposal?.status === "proposal" ? { kind: "proposal", card: proposal.card, spot: proposal.spot, result: proposal.result } : null);
+    shown ?? (proposal?.status === "proposal" ? { kind: "proposal", card: proposal.card, spot: proposal.spot, result: proposal.result } : null);
 
   const closeDialog = () => {
     if (dialog) setDialog(null);
@@ -482,10 +533,109 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     apply((src) => addToInbox(src, text));
   };
 
+  // "N" adds an item, from anywhere on the board. By key position, so it works on a Hebrew layout too.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== "KeyN" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if ((e.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable]")) return;
+      if (document.querySelector("[role=dialog], [role=alertdialog], [role=menu]")) return;
+      e.preventDefault();
+      setDialog({ kind: "new" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // ----- counters -----
+
+  const ready = board.cards.filter((c) => c.column === "open" && c.id && !isLive(c));
+  const runOrder = new Map(ready.map((c, i) => [c.key, i + 1]));
+  const waiting = board.cards.filter((c) => c.column === "needs");
+  const untriaged = board.cards.filter((c) => !c.id && (c.column === "inbox" || c.column === "open"));
+  const noModel = unsetCards(board, settings, isLive);
+  const counters: Counter[] = [
+    {
+      key: "running",
+      status: "wip",
+      icon: CircleDot,
+      label: "Running",
+      value: running.length,
+      sub: running.length ? `of ${maxItems} · ${running.map((r) => r.itemId).join(", ")}` : mode === "stopped" ? `of ${maxItems}` : MODE_LABEL[mode],
+      live: running.length > 0,
+    },
+    { key: "ready", status: "open", icon: ListOrdered, label: "Ready", value: ready.length, sub: ready[0] ? `Next ${ready[0].id}` : undefined },
+    {
+      key: "needs",
+      status: "needs",
+      icon: CircleAlert,
+      label: "Needs input",
+      value: waiting.length,
+      action: { label: "Answer", onClick: () => openCard(waiting[0], "needs", false, true) },
+    },
+    {
+      key: "triage",
+      status: "inbox",
+      icon: Inbox,
+      label: "To triage",
+      value: untriaged.length,
+      action: {
+        label: "Triage",
+        busy: Object.values(triages).some((t) => t.status === "loading"),
+        onClick: () => startTriage(untriaged[0], { group: openGroups[0] ?? null, beforeRaw: null }),
+      },
+    },
+    {
+      key: "model",
+      status: "open",
+      icon: Cpu,
+      label: "No model",
+      value: noModel.length,
+      action: { label: "Suggest", busy: suggest?.status === "loading", onClick: startSuggest },
+    },
+    {
+      key: "done",
+      status: "done",
+      icon: CircleCheck,
+      label: "Done",
+      value: finished.total,
+      sub: finished.today ? `${finished.today} today` : finished.week ? `${finished.week} this week` : undefined,
+    },
+  ];
+
+  const toolbar =
+    actionsSlot &&
+    createPortal(
+      <>
+        <Tooltip>
+          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Suggest models" disabled={!!suggest} onClick={startSuggest} />}>
+            {suggest?.status === "loading" ? <Spinner className="size-4" /> : <Sparkles />}
+          </TooltipTrigger>
+          <TooltipContent>Suggest models</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Equal column widths" disabled={!uneven(widths)} onClick={equalWidths} />}>
+            <Columns3 />
+          </TooltipTrigger>
+          <TooltipContent>Equal column widths</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger render={<Button variant="outline" size="sm" onClick={() => setDialog({ kind: "new" })} />}>
+            <Plus />
+            <span className="@max-2xl:hidden">New item</span>
+          </TooltipTrigger>
+          <TooltipContent className="flex items-center gap-2">
+            Add to Inbox
+            <Kbd>N</Kbd>
+          </TooltipContent>
+        </Tooltip>
+      </>,
+      actionsSlot,
+    );
+
   const doneColumn = (
     <section
-      key="done"
       aria-label="Done"
+      data-status="done"
       className={cn(COLUMN, dragKey && "opacity-60")}
       onDragOver={(e) => {
         if (!dragKey) return;
@@ -493,19 +643,46 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
         setDrop(null);
       }}
     >
-      <ColumnHeader id="done" title="Done" count={done.length} />
+      <ColumnHeader id="done" title="Done" count={finished.total} />
       <div role="list" className={LIST}>
         {done.length === 0 && <Empty />}
         {done.map((d) => (
-          <CardView key={d.key} id={d.id} type={d.type} title={d.title} text={d.text} readOnly created={createdText(d.id)} onOpen={() => openDone(d)} />
+          <CardView key={d.key} id={d.id} type={d.type} title={d.title} text={d.text} readOnly created={d.id ? created[d.id] : undefined} onOpen={() => openDone(d)} />
         ))}
       </div>
     </section>
   );
 
   return (
-    <div className="flex min-h-0 flex-1 gap-2 overflow-x-auto px-4 pb-4">
-      {COLUMNS.map(({ id: column, title }) => [column === "needs" && doneColumn, renderColumn(column, title)])}
+    <div className="flex min-h-0 flex-1 flex-col gap-2 pb-4">
+      {toolbar}
+      <Counters items={counters} />
+      <div className="min-h-0 flex-1 overflow-x-auto px-4">
+        <ResizablePanelGroup
+          groupRef={groupRef}
+          orientation="horizontal"
+          defaultLayout={initialWidths}
+          onLayoutChanged={(l) => {
+            setWidths(l);
+            localStorage.setItem(WIDTHS_KEY, JSON.stringify(l));
+          }}
+          className="min-w-228"
+        >
+          {ORDER.map((id, i) => (
+            <Fragment key={id}>
+              {i > 0 && (
+                <ResizableHandle
+                  onDoubleClick={equalWidths}
+                  className="w-2 bg-transparent after:w-0.5 after:rounded-full after:transition-colors after:duration-(--duration-fast) hover:after:bg-border focus-visible:bg-transparent focus-visible:after:bg-ring data-[separator=active]:after:bg-ring"
+                />
+              )}
+              <ResizablePanel id={id} minSize="176px">
+                {id === "done" ? doneColumn : renderColumn(id, columnTitle(id))}
+              </ResizablePanel>
+            </Fragment>
+          ))}
+        </ResizablePanelGroup>
+      </div>
       <CardDialog
         target={target}
         board={board}
@@ -513,6 +690,8 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
         changelog={changelog}
         settings={settings}
         created={created}
+        updated={updated}
+        order={Object.fromEntries(runOrder)}
         columnTitle={columnTitle}
         onClose={closeDialog}
         onSave={saveEdit}
@@ -549,9 +728,9 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
     const refuses = !!dragKey && !accepts(column);
     return (
       <section
-        key={column}
         aria-label={title}
-        className={cn(COLUMN, dragKey && !refuses && "bg-muted/60", refuses && "opacity-60", isTarget && "bg-muted")}
+        data-status={column}
+        className={cn(COLUMN, refuses && "opacity-60", isTarget && "ring-2 ring-status/40 ring-inset")}
         onDragOver={(e) => {
           if (!dragKey || !allow(e, column)) return;
           e.preventDefault();
@@ -566,22 +745,9 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
           }
         }}
       >
-        <ColumnHeader id={column} title={title} count={count} show={column === "inbox" || (column === "open" && !!suggest)}>
-          {column === "inbox" && (
-            <Button variant="ghost" size="icon-sm" aria-label="Add to Inbox" onClick={() => setDialog({ kind: "new" })}>
-              <Plus />
-            </Button>
-          )}
-          {column === "open" && (
-            <Button variant="ghost" size="icon-sm" aria-label="Suggest models" disabled={!!suggest} onClick={startSuggest}>
-              {suggest?.status === "loading" ? <Spinner className="size-4" /> : <Sparkles />}
-            </Button>
-          )}
-        </ColumnHeader>
+        <ColumnHeader id={column} title={title} count={count} live={column === "wip" && running.length > 0} />
         <div role="list" className={LIST}>
-          {count === 0 && !(isTarget && drop) && (
-            <Empty hint={column === "inbox" ? "click '+' to add an item" : undefined} />
-          )}
+          {count === 0 && !(isTarget && drop) && <Empty />}
           {ls.map((lane) => {
             const laneEnd = isTarget && drop?.beforeKey === null && drop.group === lane.group;
             return (
@@ -596,11 +762,14 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                 }}
               >
                 {lane.group && (
-                  <h3 dir="auto" title={lane.group} className="truncate px-1 text-xs font-medium text-muted-foreground">{lane.group}</h3>
+                  <h3 dir="auto" title={lane.group} className="truncate px-1 text-xs font-medium text-foreground/70">{lane.group}</h3>
                 )}
                 {lane.cards.map((card, i) => {
-                  const live = isLive(card);
+                  const run = runOf(card);
+                  const live = !!run;
                   const tri = column === "inbox" ? triages[card.raw] : undefined;
+                  const key = cardKey(card);
+                  const questions = card.extra.filter((l) => QUESTION.test(l));
                   return (
                     <div key={card.key} className="flex flex-col gap-2">
                       {isTarget && drop?.beforeKey === card.key && <Indicator />}
@@ -610,21 +779,19 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, liveId = null
                         text={card.text}
                         body={card.body}
                         checked={card.checked}
-                        notes={column === "needs" ? card.extra : undefined}
-                        live={live}
+                        notes={column === "needs" ? (questions.length ? questions : card.extra) : undefined}
+                        run={run}
+                        order={runOrder.get(card.key)}
                         model={card.id ? (({ model, effort, explicit }) => ({ label: settingLabel(model, effort), explicit }))(settingFor(settings, card.id)) : undefined}
-                        created={createdText(cardKey(card))}
-                        activity={
-                          live && liveRun
-                            ? { text: liveRun.phase === "agent" && liveRun.detail ? liveRun.detail : PHASE_LABEL[liveRun.phase] ?? liveRun.phase, since: liveRun.startedAt }
-                            : undefined
-                        }
+                        created={created[key]}
+                        updated={updated[key]}
                         busy={!!tri}
                         marker={marker(card, column, live)}
                         menu={menuFor(card, column, live)}
                         onDelete={live ? undefined : () => remove(card)}
                         dragging={dragKey === card.key}
                         onOpen={(focusAnswer) => openCard(card, column, live, focusAnswer)}
+                        onAnswer={column === "needs" ? () => openCard(card, column, false, true) : undefined}
                         onDragStart={(e) => {
                           e.dataTransfer.effectAllowed = "move";
                           e.dataTransfer.setData("text/plain", card.raw);

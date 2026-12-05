@@ -1,7 +1,7 @@
 import { NativeSelect, NativeSelectOption } from "@amit-kap/glaze/components/native-select";
 import { EFFORTS, MODELS, type Effort, type Model } from "../lib/backlog";
 
-const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** A small native select over a list of values. */
 export function OptionSelect({
@@ -11,8 +11,14 @@ export function OptionSelect({
   onChange,
   className,
   format = (s) => s,
+  id,
+  labelledBy,
 }: {
   label: string;
+  /** Id of the select, so a visible label can point at it. */
+  id?: string;
+  /** Id of a visible label element; replaces the `label` text as the accessible name. */
+  labelledBy?: string;
   value: string;
   options: readonly string[];
   onChange: (v: string) => void;
@@ -20,7 +26,14 @@ export function OptionSelect({
   format?: (s: string) => string;
 }) {
   return (
-    <NativeSelect size="sm" aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className={className}>
+    <NativeSelect
+      size="sm"
+      id={id}
+      aria-label={labelledBy ? undefined : label}
+      aria-labelledby={labelledBy}
+      value={value} onChange={(e) => onChange(e.target.value)}
+      className={className}
+    >
       {options.map((o) => (
         <NativeSelectOption key={o} value={o}>
           {format(o)}
@@ -50,4 +63,16 @@ export function ModelSelects({
       <OptionSelect label="Effort" value={effort} options={EFFORTS} onChange={(v) => onEffort(v as Effort)} />
     </div>
   );
+}
+
+type FieldProps = { id?: string; labelledBy?: string; className?: string };
+
+/** The Model select alone. */
+export function ModelSelect({ model, onModel, ...rest }: FieldProps & { model: Model; onModel: (m: Model) => void }) {
+  return <OptionSelect label="Model" value={model} options={MODELS} format={capital} onChange={(v) => onModel(v as Model)} {...rest} />;
+}
+
+/** The Effort select alone. */
+export function EffortSelect({ effort, onEffort, ...rest }: FieldProps & { effort: Effort; onEffort: (e: Effort) => void }) {
+  return <OptionSelect label="Effort" value={effort} options={EFFORTS} format={capital} onChange={(v) => onEffort(v as Effort)} {...rest} />;
 }

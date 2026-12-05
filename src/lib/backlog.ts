@@ -643,6 +643,28 @@ export function parseChangelog(src: string, limit = 20): DoneEntry[] {
   return out;
 }
 
+const DAY_HEADING = /^##\s+(\d{4}-\d{2}-\d{2})\b/;
+
+const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+/** How much is finished: every `changelog.md` entry, and those under today's and the last seven days' date headings. */
+export function doneStats(src: string, now = new Date()): { total: number; today: number; week: number } {
+  const { lines } = splitLines(src);
+  const today = isoDay(now);
+  const weekStart = isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6));
+  const out = { total: 0, today: 0, week: 0 };
+  let at = 0;
+  let day: string | null = null;
+  for (const entry of parseChangelog(src, Infinity)) {
+    const line = Number(entry.key);
+    for (; at < line; at++) day = lines[at].match(DAY_HEADING)?.[1] ?? day;
+    out.total += 1;
+    if (day === today) out.today += 1;
+    if (day !== null && day >= weekStart && day <= today) out.week += 1;
+  }
+  return out;
+}
+
 /** The key Baton stores a card's created time under; matches `created::key_of` in Rust. */
 export function cardKey(card: Pick<Card, "id" | "raw">): string {
   if (card.id) return card.id;

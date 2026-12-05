@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   addToInbox,
   deleteCard,
+  doneStats,
   editCard,
   groupLetter,
   idInUse,
@@ -392,5 +393,35 @@ describe("saveCard", () => {
     const c = byId(src, "C1");
     expect(byId(saveCard(src, c, { title: "Uno", body: "ignored" }, false), "C1").body).toBe("body one");
     expect(() => saveCard(src.replace("One", "Won"), c, { title: "x", body: "" })).toThrow("stale card");
+  });
+});
+
+describe("doneStats", () => {
+  const log = [
+    "# Changelog",
+    "",
+    "## 2026-12-05",
+    "- **A3** `bug` Three. abc1235",
+    "- **Journey pages** `feat` Two. abc1234",
+    "",
+    "## 2026-12-01",
+    "- **A1** `bug` One. abc1230",
+    "  - not an entry",
+    "- prose, not an entry",
+    "",
+    "## 2026-11-20",
+    "- **A0** `chore` Old. abc1200",
+  ].join("\n");
+
+  it("counts every entry, today's, and the last seven days'", () => {
+    expect(doneStats(log, new Date(2026, 11, 5, 12))).toEqual({ total: 4, today: 2, week: 3 });
+  });
+
+  it("counts nothing as today on a day without a heading, and drops days older than a week", () => {
+    expect(doneStats(log, new Date(2026, 11, 9, 12))).toEqual({ total: 4, today: 0, week: 2 });
+  });
+
+  it("is zero for an empty file", () => {
+    expect(doneStats("")).toEqual({ total: 0, today: 0, week: 0 });
   });
 });

@@ -1,0 +1,365 @@
+/**
+ * A pretend backend for `npm run dev` in a plain browser (no Tauri): every
+ * command in lib/api.ts answered from memory, with a runner that walks an item
+ * through its phases. Loaded only in dev, only outside the app, so the UI and
+ * each of its states can be seen and tested without the real runner.
+ *
+ * `?scene=empty` shows no projects, `?scene=error` a failing projects folder.
+ */
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+import type { Config, Current, Mode, Project, ProjectState, Stamp, Usage } from "../lib/api";
+import { deleteCard, parseBacklog } from "../lib/backlog";
+
+const now = () => Math.floor(Date.now() / 1000);
+const scene = new URLSearchParams(location.search).get("scene") ?? "";
+
+// ---------- projects ----------
+
+const ROOT = "/mock/Projects";
+
+const DUET_BACKLOG = `# Duet: backlog
+
+## Inbox
+- The colour picker jumps when I switch from solid to gradient near the bottom of the window
+- Export a frame as SVG
+  Paper has it and I miss it. Needs the text to stay as text.
+- כפתור "שכפל" לא עובד על קבוצה
+
+## Open items
+
+### Canvas
+- [ ] **C25** \`bug\` Dragged node lands under later siblings
+  The drag lift still leaves a dragged node under later siblings when its
+  stacking-context frame has no position. Done when a drag keeps the node on top.
+- [ ] **C27** \`bug\` Flex on an imported image does nothing
+- [ ] **C28** \`feat\` A line primitive
+  A tool that draws a straight line. May instead wait for L4 (pen and vector editing).
+- [ ] **C29** \`ux\` Marquee select inside a frame
+- A raw line someone typed into Open by hand
+
+### Settings and files
+- [ ] **S15** \`feat\` Sort Home by last updated or A to Z
+- [ ] **S18** \`ax\` Let agents pick the file thumbnail over MCP
+- [ ] **S19** \`chore\` Drop the old autosave path
+
+## In progress
+- [ ] **T4** \`bug\` Text caret jumps to the end after an undo
+
+## Needs input
+- [ ] **U23** \`ux\` Keep Pages collapsed while the file is open
+  - Question: Should the collapsed state also survive closing the file? Options: Yes, store it in the file / No, per session only.
+- [ ] **U25** \`bug\` Fill picker jumps on kind switch
+  - Question: Verify failed twice: \`pnpm verify\` exits 1 in canvas.spec.ts. Want me to try once more with Opus, or will you look?
+
+## Parked
+- Replace the old theme editor.
+`;
+
+const DUET_CHANGELOG = `# Duet: changelog
+
+## 1.3 (2026-12-04)
+- **C24** \`bug\` Snap lines stay after a cancelled drag: they are cleared on Escape. #3f2a91c
+- **U21** \`ux\` Wider hit area on the layer chevron: 24 px instead of 16. #a81c0de
+- **S14** \`feat\` Recent files on Home: the last eight, newest first. #77b1e02
+- **T3** \`bug\` Line height reset on paste: pasted text keeps the node's line height. #c0ffee1
+- **A9** \`ax\` MCP get_tree_summary returns layer names. #1d2e3f4
+- **Journey pages** \`feat\` A page per flow, linked from the layer list.
+`;
+
+const BATON_BACKLOG = `# Baton: backlog
+
+## Inbox
+- [ ] **L1** \`feat\` Record every item run and project event
+  At the end of every item run, on every exit path, append one JSON line to runs.jsonl.
+
+## Open items
+
+### UI v2
+- [ ] **V4** \`ux\` Rebuild the projects sidebar
+- [ ] **V5** \`ux\` Top bar and counters row
+
+## Needs input
+`;
+
+const EMPTY_BACKLOG = `# Backlog
+
+## Inbox
+
+## Open items
+`;
+
+const boards: Record<string, { backlog: string | null; changelog: string | null; branch: string | null }> = {
+  [`${ROOT}/duet`]: { backlog: DUET_BACKLOG, changelog: DUET_CHANGELOG, branch: "main" },
+  [`${ROOT}/baton`]: { backlog: BATON_BACKLOG, changelog: "# Baton: changelog\n\n- **D5** `ux` Keyboard-opened dialogs appear instantly. #44b9f3a\n", branch: "ui-v2" },
+  [`${ROOT}/glaze`]: { backlog: EMPTY_BACKLOG, changelog: null, branch: "main" },
+  [`${ROOT}/monocle`]: { backlog: DUET_BACKLOG.replace(/U23|U25/g, "M1").replace("## In progress\n- [ ] **T4** `bug` Text caret jumps to the end after an undo\n", ""), changelog: DUET_CHANGELOG, branch: "main" },
+  [`${ROOT}/personal-website`]: { backlog: EMPTY_BACKLOG.replace("## Open items\n", "## Open items\n- [ ] **W1** `feat` Case study page for Duet\n- [ ] **W2** `ux` Hero video poster frame\n"), changelog: null, branch: "feature/a-very-long-branch-name-that-keeps-going" },
+  [`${ROOT}/doctors-template-website`]: { backlog: null, changelog: null, branch: null },
+};
+
+const project = (folder: string, name: string, extra: Partial<Project> = {}): Project => ({
+  name,
+  folder,
+  path: `${ROOT}/${folder}`,
+  kind: "product",
+  phase: "iterate",
+  version: "1.3 (build 412)",
+  next: null,
+  open: null,
+  updated: "2026-12-04",
+  pushed: now() - 3600,
+  branch: boards[`${ROOT}/${folder}`]?.branch ?? null,
+  backlogChanged: now() - 60 * 7,
+  added: false,
+  ...extra,
+});
+
+let projects: Project[] = [
+  project("duet", "Duet"),
+  project("baton", "Baton", { kind: "tool", phase: null, version: "build 12", backlogChanged: now() - 86400 * 2 }),
+  project("glaze", "Glaze", { version: "0.5 (build 96)", backlogChanged: now() - 86400 * 9 }),
+  project("monocle", "Monocle", { version: "1.0 (build 57)", backlogChanged: now() - 3600 * 5 }),
+  project("personal-website", "Personal website with a long name that will not fit", { kind: "product", phase: "build", version: null, backlogChanged: now() - 86400 * 40 }),
+  project("doctors-template-website", "אתר תבנית לרופאים", { phase: "kickoff", version: null, backlogChanged: null }),
+];
+let hidden: Project[] = [project("record-player", "Record player")];
+
+// ---------- runner ----------
+
+const PHASES = ["start", "sync", "worktree", "install", "agent", "commit", "rebase", "bookkeeping", "verify", "publish", "push"];
+const DETAILS = [
+  "Reading src/canvas/drag.ts",
+  "Searching for stacking-context handling",
+  "Editing src/canvas/lift.ts",
+  "Running pnpm test canvas",
+  "2 tests failed; reading the output",
+  "Editing src/canvas/lift.ts",
+  "Running pnpm test canvas",
+];
+
+const states: Record<string, ProjectState> = {};
+const stateOf = (path: string): ProjectState =>
+  (states[path] ??= { path, mode: "stopped", current: null, running: [], maxItems: 1, blockedItem: null, message: null, resumeOffer: false, waitUntil: null });
+
+const setRunning = (s: ProjectState, items: Current[]) => {
+  s.running = items;
+  s.current = items[0] ?? null;
+};
+
+const changed = () => void emit("runner-changed");
+const timers: Record<string, ReturnType<typeof setInterval>> = {};
+
+function nextItems(path: string, count: number, skip: string[]): string[] {
+  const src = boards[path]?.backlog;
+  if (!src) return [];
+  return parseBacklog(src)
+    .cards.filter((c) => c.column === "open" && c.id && !skip.includes(c.id))
+    .slice(0, count)
+    .map((c) => c.id!);
+}
+
+function finish(path: string, id: string) {
+  const b = boards[path];
+  if (!b?.backlog) return;
+  const card = parseBacklog(b.backlog).cards.find((c) => c.id === id);
+  if (!card) return;
+  b.backlog = deleteCard(b.backlog, card);
+  const line = `- **${id}** \`${card.type ?? "feat"}\` ${card.text}: landed by the mock runner. #0000000\n`;
+  b.changelog = (b.changelog ?? "# Changelog\n\n").replace(/\n- /, `\n${line}- `);
+  if (!b.changelog.includes(line)) b.changelog += line;
+  void emit("board-changed", path);
+}
+
+function tick(path: string) {
+  const s = stateOf(path);
+  const kept: Current[] = [];
+  for (const c of s.running) {
+    const i = PHASES.indexOf(c.phase);
+    if (c.phase === "agent") {
+      const step = DETAILS.indexOf(c.detail);
+      if (step < DETAILS.length - 1) {
+        kept.push({ ...c, detail: DETAILS[step + 1] });
+        continue;
+      }
+    }
+    if (i === PHASES.length - 1) {
+      finish(path, c.itemId);
+      continue;
+    }
+    kept.push({ ...c, phase: PHASES[i + 1], detail: PHASES[i + 1] === "agent" ? DETAILS[0] : "" });
+  }
+  if (s.mode === "running") {
+    for (const id of nextItems(path, s.maxItems - kept.length, kept.map((c) => c.itemId))) {
+      kept.push({ itemId: id, phase: "start", detail: "", attempt: 1, startedAt: now() });
+    }
+  }
+  setRunning(s, kept);
+  if (!kept.length) {
+    s.mode = "stopped";
+    s.message = s.mode === "stopped" ? null : s.message;
+    clearInterval(timers[path]);
+    delete timers[path];
+  }
+  changed();
+}
+
+function start(path: string) {
+  const s = stateOf(path);
+  s.mode = "running";
+  s.message = null;
+  s.resumeOffer = false;
+  if (!timers[path]) timers[path] = setInterval(() => tick(path), 2500);
+  tick(path);
+}
+
+// A scene worth looking at: one project mid-run, one blocked, one holding.
+function seed() {
+  const duet = stateOf(`${ROOT}/duet`);
+  duet.mode = "running";
+  duet.maxItems = 2;
+  setRunning(duet, [
+    { itemId: "C25", phase: "agent", detail: DETAILS[2], attempt: 2, startedAt: now() - 60 * 14 },
+    { itemId: "C27", phase: "verify", detail: "", attempt: 1, startedAt: now() - 60 * 3 },
+  ]);
+  timers[duet.path] = setInterval(() => tick(duet.path), 4000);
+  const monocle = stateOf(`${ROOT}/monocle`);
+  monocle.mode = "blocked";
+  monocle.blockedItem = "C24";
+  monocle.message = "Your folder has uncommitted changes in src/app.ts";
+  const web = stateOf(`${ROOT}/personal-website`);
+  web.mode = "waitingLimit";
+  web.message = "5-hour limit at 86%";
+  web.waitUntil = now() + 3600;
+  stateOf(`${ROOT}/baton`).resumeOffer = true;
+}
+
+let usage: Usage = {
+  fiveHour: { pct: 86, resetsAt: now() + 3600 },
+  sevenDay: { pct: 41, resetsAt: now() + 86400 * 3 },
+  asOf: now() - 120,
+  source: "/usage",
+  warningUntil: null,
+};
+let config: Config = { schemaVersion: 1, maxParallel: 2, fiveHourHold: 85, weeklyHold: 90, agentCmd: "" };
+
+// ---------- stores ----------
+
+const models: Record<string, Record<string, { model?: string; effort?: string }>> = {
+  [`${ROOT}/duet`]: { "*": { model: "sonnet", effort: "medium" }, C25: { model: "opus", effort: "high" }, S19: { model: "haiku", effort: "low" } },
+};
+const created: Record<string, Record<string, number>> = {
+  [`${ROOT}/duet`]: { C25: now() - 86400 * 3, C27: now() - 86400 * 2, C28: now() - 3600 * 30, C29: now() - 3600 * 5, S15: now() - 86400 * 12, U23: now() - 86400 * 4, U25: now() - 86400, T4: now() - 86400 * 6, C24: now() - 86400 * 8 },
+};
+const updated: Record<string, Record<string, Stamp>> = {};
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Args = Record<string, any>;
+
+const commands: Record<string, (a: Args) => unknown> = {
+  projects_root: () => ROOT,
+  list_projects: () => {
+    if (scene === "error") throw `${ROOT}: No such file or directory (os error 2)`;
+    return scene === "empty" ? [] : projects;
+  },
+  pick_folder: () => `${ROOT}/record-player`,
+  add_project: ({ path }) => {
+    const back = hidden.find((p) => p.path === path);
+    if (!back) throw "No backlog.md in that folder";
+    hidden = hidden.filter((p) => p !== back);
+    projects = [...projects, back].sort((a, b) => a.name.localeCompare(b.name));
+    boards[path] ??= { backlog: EMPTY_BACKLOG, changelog: null, branch: "main" };
+  },
+  remove_project: ({ path }) => {
+    const p = projects.find((x) => x.path === path);
+    if (!p) return;
+    projects = projects.filter((x) => x !== p);
+    hidden = [...hidden, p];
+  },
+  restore_project: ({ path }) => commands.add_project({ path }),
+  hidden_projects: () => hidden.map((p) => ({ name: p.name, path: p.path })),
+  read_board: ({ dir }) => boards[dir] ?? { backlog: null, changelog: null, branch: null },
+  write_backlog: ({ dir, expected, content }) => {
+    const b = boards[dir];
+    if (!b || b.backlog !== expected) throw "conflict: backlog.md changed";
+    b.backlog = content;
+    const p = projects.find((x) => x.path === dir);
+    if (p) p.backlogChanged = now();
+  },
+  watch_project: () => undefined,
+  runner_snapshot: ({ projects: paths }) => ({ projects: (paths as string[]).map(stateOf), usage, config }),
+  runner_start: ({ dir }) => start(dir),
+  runner_pause: ({ dir }) => {
+    const s = stateOf(dir);
+    s.mode = s.running.length ? "pausing" : "stopped";
+    changed();
+  },
+  runner_stop: ({ dir }) => {
+    const s = stateOf(dir);
+    s.mode = "stopped" as Mode;
+    setRunning(s, []);
+    clearInterval(timers[dir]);
+    delete timers[dir];
+    changed();
+  },
+  runner_answer: () => wait(400),
+  runner_set_config: ({ config: c }) => {
+    config = c;
+    changed();
+  },
+  runner_set_max_items: ({ dir, maxItems }) => {
+    stateOf(dir).maxItems = Math.min(3, Math.max(1, maxItems));
+    changed();
+  },
+  runner_refresh_usage: async () => {
+    await wait(900);
+    usage = { ...usage, asOf: now() };
+    changed();
+  },
+  open_path: ({ path }) => console.info("open", path),
+  triage: async () => {
+    await wait(1500);
+    return JSON.stringify({ type: "bug", group: "Canvas", letter: "C", title: "Fill picker jumps on kind switch", body: "The popover moves 194 px when Gradient is chosen near the window's bottom.\nDone when the switch stays under the pointer.", model: "sonnet", effort: "medium", duplicateOf: null });
+  },
+  suggest_models: async ({ prompt }) => {
+    await wait(1200);
+    const ids = [...String(prompt).matchAll(/^- ([A-Z]+[0-9]+):/gm)].map((m) => m[1]);
+    return JSON.stringify({ items: ids.map((id, i) => ({ id, model: ["haiku", "sonnet", "opus"][i % 3], effort: ["low", "medium", "high"][i % 3] })) });
+  },
+  card_models: ({ dir }) => models[dir] ?? {},
+  set_card_model: ({ dir, id, model, effort }) => {
+    const m = (models[dir] ??= {});
+    if (!model && !effort) delete m[id];
+    else m[id] = { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+    changed();
+  },
+  set_card_models: ({ dir, changes }) => {
+    for (const c of changes as { id: string; model: string; effort: string }[]) commands.set_card_model({ dir, ...c });
+  },
+  card_created: ({ dir }) => created[dir] ?? {},
+  record_created: ({ dir, entries }) => {
+    created[dir] = { ...entries, ...(created[dir] ?? {}) };
+  },
+  card_updated: ({ dir }) => updated[dir] ?? {},
+  record_updated: ({ dir, entries, drop }) => {
+    const u = { ...(updated[dir] ?? {}), ...entries };
+    for (const k of (drop as string[]) ?? []) delete u[k];
+    updated[dir] = u;
+  },
+};
+
+export function installMock() {
+  mockWindows("main");
+  mockIPC(
+    (cmd, payload) => {
+      const run = commands[cmd];
+      if (!run) throw `mock: no command ${cmd}`;
+      return run((payload ?? {}) as Args);
+    },
+    { shouldMockEvents: true },
+  );
+  if (!scene) seed();
+  // For poking at states from the console.
+  Object.assign(window, { batonMock: { states, usage: (u: Partial<Usage>) => ((usage = { ...usage, ...u }), changed()), changed } });
+}

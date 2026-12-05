@@ -24,6 +24,7 @@ Tauri 2 + React + TypeScript, UI built with Glaze (`@amit-kap/glaze` from npm), 
 Needs Node 24 and Rust (stable). Install once with `npm install`.
 
 1. **Dev:** `npx tauri dev` opens the app with hot reload.
+   - **UI only:** `npm run dev`, then open `http://localhost:1430` in a browser. With no Tauri backend it answers from `src/dev/mock.ts`: sample projects in every state and a pretend runner. `?scene=empty` and `?scene=error` show those states. The mock is not in the built app.
 2. **Tests:** `npm test` (backlog parser, on copies in `fixtures/`) and `cargo test` in `src-tauri/` (project list, atomic write).
 3. **Build:** `npx tauri build --bundles app`. The app lands in `src-tauri/target/release/bundle/macos/Baton.app`; drag it to Applications.
 4. **Runner data:** `~/Library/Application Support/Baton` (config, usage, state per project, run logs). Set `BATON_HOME` to use another.
@@ -35,21 +36,31 @@ cp -R fixtures/projects /tmp/baton-projects && BATON_PROJECTS_ROOT=/tmp/baton-pr
 
 Test on a copy like this; never point a test at a real project's `backlog.md`.
 
-**Using the board:** pick a project in the sidebar; it lists every develop project with its version, phase or kind, open count and next step (the Paused badge is a placeholder until Start / Pause). `+` on Inbox adds a card (Enter adds, Esc closes). Drag cards between columns and groups. Double-click a card, or press Enter on it, to edit its text. Each card has a menu (the `…` on hover, or right-click) with the actions for its column; Delete on a selected card removes it, with Undo in the toast. Dropping a raw Inbox line into Open asks Claude for a type, group and wording (Baton picks the next free ID); nothing is written until you Accept. Only the runner puts cards in WIP and Done. Done shows the latest `changelog.md` lines and is read-only. Drag the sidebar's edge to resize it; the width is kept. The refresh icon under the usage bars asks Claude Code's `/usage` now (no model call) instead of waiting for the 10-minute poll. Edits to `backlog.md` from elsewhere show up at once; a save that finds the file changed underneath is refused and the board reloads.
+**Using the app**
+
+1. **Sidebar:** projects in three groups: Running, Needs you, Idle. Each row shows the name, open count, branch (amber when not `main`), when `backlog.md` last changed, and what the runner is doing. Search by name, folder or branch; the filter button sorts (A–Z, last updated, open items) and hides groups. `+` adds any folder that holds a `backlog.md`. A row's menu (`…` or right-click) starts or pauses it, opens its folder, or removes it from Baton: its files are never touched, and Settings restores it.
+2. **Top bar:** the project, its version and branch, then the actions: Suggest models, Equal column widths, New item (`N`), Run settings (default model and effort, items at once), Start / Pause / Stop now.
+3. **Counters:** Running, Ready, Needs input, To triage, No model, Done. A counter with something to do has its button (Answer, Triage, Suggest).
+4. **Board:** drag cards between columns and groups; drag a column's edge to resize it, double-click the edge for equal widths. Double-click a card, or press Enter on it, to open it. Each card has a menu (`…` on hover, or right-click); Delete on a focused card removes it, with Undo in the toast. Dropping a raw Inbox line into Open asks Claude for a type, group and wording (Baton picks the next free ID); nothing is written until you Accept. Only the runner puts cards in WIP and Done. Done shows the latest `changelog.md` lines and is read-only.
+5. **Cards:** an Open card shows its run order (1 runs next), type, ID, title, model and effort, and how long ago it changed. The item dialog shows the rest. A card being worked on shows its step, a five-part progress line and what the agent is doing.
+6. **Status bar:** the 5-hour and weekly usage rings (the mark is where Baton holds), a refresh that asks Claude Code's `/usage` now (no model call), how many projects run and how many need you (click to jump), the theme (light, dark, system) and Settings.
+7. **Settings:** theme, projects at once, the two hold levels, and hidden projects.
+
+Edits to `backlog.md` from elsewhere show up at once; a save that finds the file changed underneath is refused and the board reloads.
 
 ## Running a project
 
-Start in the board's header makes Baton work through the project's Open cards, top first, one at a time. The design is in `docs/runner-design.md`.
+Start in the top bar makes Baton work through the project's Open cards, top first. It works one at a time by default; Run settings sets 1 to 3 items at once for that project. The design is in `docs/runner-design.md`.
 
 1. **Before the first Start:**
    - `claude auth login` once in Terminal: Baton runs Claude Code on your plan, never an API key.
    - The project's `AGENTS.md` on `main` needs one line `Verify: \`<command>\`` (for example `Verify: \`pnpm verify\``). Without it, Start refuses: that command is what decides whether work lands.
 2. **Each card:** its own worktree in `Projects/.baton/worktrees/<project>/<id>` on branch `baton/<id>`, install, the agent, then Baton itself commits, squashes, rebases on `main`, then adds a second commit that updates `backlog.md`, `changelog.md` (the item's title and the work commit's hash) and the concept header, runs Verify, merges into `main` and pushes. Your folder is only ever fast-forwarded, and never if that would touch your uncommitted files (the project shows Blocked; Resume retries).
 3. **Needs input:** a question, a red Verify, a change to the checks themselves (tests, lint, TS config, `package.json` scripts, `AGENTS.md`), or two failed runs. The card moves to Needs input with the question; type the answer on the card and it goes back to the top of Open with it.
-4. **Pause** finishes the current card. **Stop now** (the square) interrupts it; its work stays on the branch. After a crash or quit, projects come back paused with Resume.
+4. **Pause** finishes the cards in flight and starts no new one. **Stop now** (the square) interrupts them; their work stays on their branches. After a crash or quit, projects come back paused with Resume.
 5. **While Running, Baton owns `backlog.md`:** board edits become commits on `main`. Add work through the board's Inbox, not by editing the file.
-6. **The app is rebuilt:** when a run empties Open after landing something, a project with `platform: macos` in `concept.md` is built from `main` in `Projects/.baton/worktrees/<project>/_build` (`scripts/build.sh`, else Tauri, else electron-builder). The new app replaces the copy that runs and the one in /Applications, and a running app is reopened. Baton itself restarts once no other project is busy. The header says how it went.
-7. **Usage:** the sidebar shows the 5-hour and weekly bars from `claude -p /usage` (every 10 minutes, no model call) and from each run's events, with "as of"; unknown is shown as unknown. Near the limit (85% / 90%, or a warning) nothing new starts until the reset. "At once" caps how many projects run together.
+6. **The app is rebuilt:** when a run empties Open after landing something, a project with `platform: macos` in `concept.md` is built from `main` in `Projects/.baton/worktrees/<project>/_build` (`scripts/build.sh`, else Tauri, else electron-builder). The new app replaces the copy that runs and the one in /Applications, and a running app is reopened. Baton itself restarts once no other project is busy. The top bar says how it went.
+7. **Usage:** the status bar shows the 5-hour and weekly rings from `claude -p /usage` (every 10 minutes, no model call) and from each run's events, with "as of"; unknown is shown as unknown. Near the limit (85% / 90%, or a warning) nothing new starts until the reset. "Projects at once" in Settings caps how many projects run together.
 
 **Real percentages from your sessions (optional).** Baton reads `~/Library/Application Support/Baton/usage-statusline.json`. A status line script can write it, for example in `~/.claude/settings.json`:
 

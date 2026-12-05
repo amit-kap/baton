@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import type { LucideIcon } from "lucide-react";
-import { StatusDot } from "@amit-kap/glaze/components/status-dot";
+import { MessageSquareReply, type LucideIcon } from "lucide-react";
+import { Button } from "@amit-kap/glaze/components/button";
 import { cn } from "@amit-kap/glaze/lib/utils";
+import type { Current } from "../lib/api";
+import { formatCreated } from "../lib/backlog";
+import { ago, agoLong, elapsed } from "../lib/time";
 import { CardMenuButton, type MenuEntry } from "./CardMenu";
+import { PHASE_LABEL } from "./RunControls";
+import { LiveGlyph } from "./ui/LiveGlyph";
+import { TypeIcon } from "./ui/TypeIcon";
 
 interface Props {
   id: string | null;
@@ -17,18 +23,19 @@ interface Props {
   /** Lines shown on the card under the title (questions waiting for an answer). */
   notes?: string[];
   readOnly?: boolean;
-  /** Running now: not draggable. */
-  live?: boolean;
+  /** Its place in the run order: 1 runs next. */
+  order?: number;
+  /** Being worked on now: the step, what the agent is doing, since when. Not draggable. */
+  run?: Current | null;
   children?: React.ReactNode;
   dragging?: boolean;
   /** Busy with something else (triage): not draggable, openable or deletable. */
   busy?: boolean;
-  /** "Sonnet · medium"; fainter when it is the default. */
+  /** "Sonnet · medium", and whether it was set on this item or comes from the project. */
   model?: { label: string; explicit: boolean };
-  /** Running now: what it is doing, and since when (unix seconds). */
-  activity?: { text: string; since: number };
-  /** When the card was created, already formatted. */
-  created?: string;
+  /** Unix seconds. */
+  created?: number;
+  updated?: number;
   /** One muted line under the text. */
   marker?: { icon: LucideIcon; text: string };
   /** The menu's entries; `edit` and `answer` open the card's dialog. */
@@ -37,6 +44,8 @@ interface Props {
   onDelete?: () => void;
   /** Double-click, Enter or the menu: open the card's dialog. */
   onOpen?: (focusAnswer?: boolean) => void;
+  /** Shows an Answer button under the question. */
+  onAnswer?: () => void;
   onDragStart?: (e: React.DragEvent) => void;
   onDragEnd?: () => void;
   onDragOver?: (e: React.DragEvent) => void;
@@ -45,9 +54,62 @@ interface Props {
 /** Strip Markdown emphasis and code ticks for display only; the file keeps them. */
 const plain = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
 
-export function CardView({ id, type, title, text, body = "", checked, notes = [], readOnly, live, dragging, busy, model, created, activity, marker, menu, onDelete, onOpen, onDragStart, onDragEnd, onDragOver, children }: Props) {
+/** The runner's steps, folded into the five a person follows. */
+export const STAGES: { label: string; phases: string[] }[] = [
+  { label: "Prepare", phases: ["start", "sync", "worktree", "install"] },
+  { label: "Agent", phases: ["agent"] },
+  { label: "Rebase", phases: ["commit", "rebase", "bookkeeping"] },
+  { label: "Verify", phases: ["verify"] },
+  { label: "Merge", phases: ["publish", "push"] },
+];
+
+export const stageOf = (phase: string) => Math.max(0, STAGES.findIndex((s) => s.phases.includes(phase)));
+
+/** Five segments: done, running now, still to come. */
+export function Stepper({ phase, className }: { phase: string; className?: string }) {
+  const at = stageOf(phase);
+  return (
+    <ol aria-label={`Step ${at + 1} of ${STAGES.length}: ${STAGES[at].label}`} className={cn("flex gap-1", className)}>
+      {STAGES.map((s, i) => (
+        <li
+          key={s.label}
+          title={s.label}
+          className={cn("h-1 flex-1 rounded-full", i < at ? "bg-status" : i === at ? "live-stripe" : "bg-status/15")}
+        />
+      ))}
+    </ol>
+  );
+}
+
+export function CardView({
+  id,
+  type,
+  title,
+  text,
+  body = "",
+  checked,
+  notes = [],
+  readOnly,
+  order,
+  run,
+  dragging,
+  busy,
+  model,
+  created,
+  updated,
+  marker,
+  menu,
+  onDelete,
+  onOpen,
+  onAnswer,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  children,
+}: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const live = !!run;
 
   // Busy cards (triage running) do not open; live and Done cards open to read.
   const fixed = readOnly || live || busy;
@@ -55,10 +117,10 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
     if (!busy) onOpen?.();
   };
 
-  const entries =
-    menu && !readOnly && !busy
-      ? menu({ edit: () => onOpen?.(), answer: () => onOpen?.(true) })
-      : [];
+  const entries = menu && !readOnly && !busy ? menu({ edit: () => onOpen?.(), answer: () => onOpen?.(true) }) : [];
+  const stamp = updated ?? created;
+  const stampTitle = [created && `Created ${formatCreated(created)}`, updated && `Updated ${agoLong(updated)}`].filter(Boolean).join(" · ");
+  const hasHead = !!(id || type || order || run);
 
   return (
     <div
@@ -88,33 +150,76 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
         }
       }}
       className={cn(
-        "group/card relative flex shrink-0 flex-col gap-2 rounded-md border border-border bg-card p-3 text-sm shadow-xs outline-none transition-colors duration-(--duration-fast)",
-        live && "border-primary/50",
-        !fixed && "cursor-grab hover:border-(--control-hover-border) focus-visible:border-ring active:cursor-grabbing",
-        fixed && !busy && "focus-visible:border-ring",
-        readOnly && "bg-transparent shadow-none",
+        "group/card relative flex shrink-0 flex-col gap-2 rounded-md bg-card p-3 text-sm shadow-xs outline-none transition-shadow duration-(--duration-fast)",
+        "focus-visible:ring-2 focus-visible:ring-ring",
+        !fixed && "cursor-grab hover:shadow-sm active:cursor-grabbing",
+        readOnly && "bg-card/50 shadow-none",
+        live && "live-ring",
         dragging && "opacity-40",
       )}
     >
-      {(id || type || live) && (
-        <div className={cn("flex items-center gap-2 text-xs text-muted-foreground", entries.length > 0 && "pr-6")}>
-          {id && <span className="shrink-0 font-mono">{id}</span>}
-          {type && <span className="min-w-0 truncate">{type}</span>}
-          {live && <StatusDot state="busy" className="ml-auto" />}
+      {run && (
+        <div className={cn("flex items-center gap-2 text-xs", entries.length > 0 && "pr-6")}>
+          <LiveGlyph className="text-status" />
+          <span className="live-text min-w-0 truncate font-medium">{PHASE_LABEL[run.phase] ?? run.phase}</span>
         </div>
       )}
-      {title && <p dir="auto" className={cn("line-clamp-3 text-sm font-medium break-words", readOnly && "text-muted-foreground")}>{plain(title)}</p>}
-      <p dir="auto" title={body ? plain(body) : undefined} className={cn("line-clamp-4 break-words text-pretty", entries.length > 0 && !(id || type || live) && "pr-6", (readOnly || checked) && "text-muted-foreground", checked && "line-through")}>
+      {hasHead && (
+        <div className={cn("flex h-4 items-center gap-2 text-xs text-muted-foreground", entries.length > 0 && !live && "pr-6")}>
+          {order !== undefined && (
+            <span title={order === 1 ? "Runs next" : `Number ${order} in the run order`} className="grid h-4 min-w-4 shrink-0 place-items-center rounded-sm bg-status/15 px-1 font-medium text-status tabular-nums">
+              {order}
+            </span>
+          )}
+          {type && <TypeIcon type={type} size={12} />}
+          {id && <span className="shrink-0 font-mono">{id}</span>}
+          {run && run.attempt > 1 && <span className="min-w-0 truncate">attempt {run.attempt}</span>}
+          {run && <Elapsed since={run.startedAt} />}
+        </div>
+      )}
+      {title && <p dir="auto" className={cn("line-clamp-3 font-medium break-words", readOnly && "text-muted-foreground")}>{plain(title)}</p>}
+      <p
+        dir="auto"
+        title={body ? plain(body) : undefined}
+        className={cn("line-clamp-4 break-words text-pretty", entries.length > 0 && !hasHead && !live && "pr-6", (readOnly || checked) && "text-muted-foreground", checked && "line-through")}
+      >
         {plain(text)}
       </p>
+      {run && (
+        <>
+          <Stepper phase={run.phase} />
+          {run.detail && (
+            <p dir="auto" title={run.detail} className="line-clamp-2 text-xs break-words text-muted-foreground">
+              {run.detail}
+            </p>
+          )}
+        </>
+      )}
       {notes.length > 0 && (
-        <ul className="flex flex-col gap-1 border-l border-border pl-2 text-xs text-muted-foreground">
-          {notes.map((n, i) => (
-            <li key={i} dir="auto" className="break-words">
-              {plain(n.trim().replace(/^[-*+] /, ""))}
-            </li>
-          ))}
-        </ul>
+        <div className="flex flex-col gap-2 rounded-sm bg-status/10 p-2 text-xs">
+          <ul className="flex flex-col gap-1">
+            {notes.map((n, i) => (
+              <li key={i} dir="auto" className="line-clamp-4 break-words">
+                {plain(n.trim().replace(/^[-*+] /, "").replace(/^Question:\s*/i, ""))}
+              </li>
+            ))}
+          </ul>
+          {onAnswer && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="self-start"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAnswer();
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              <MessageSquareReply />
+              Answer
+            </Button>
+          )}
+        </div>
       )}
       {marker && (
         <p className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -122,32 +227,32 @@ export function CardView({ id, type, title, text, body = "", checked, notes = []
           <span className="min-w-0 truncate">{marker.text}</span>
         </p>
       )}
-      {activity && (
-        <p className="flex gap-2 text-xs text-muted-foreground">
-          <span dir="auto" className="line-clamp-2 min-w-0 break-words" title={activity.text}>{activity.text}</span>
-          <Elapsed since={activity.since} />
-        </p>
-      )}
-      {(model || created) && (
-        <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
-          {model && <span className={cn("min-w-0 truncate", !model.explicit && "text-muted-foreground/60")}>{model.label}</span>}
-          {created && <span className="ml-auto shrink-0 tabular-nums">{created}</span>}
-        </p>
-      )}
       {children}
+      {(model || stamp) && (
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          {model && (
+            <span title={model.explicit ? "Set on this item" : "The project's default"} className={cn("min-w-0 truncate", model.explicit && "font-medium text-foreground/80")}>
+              {model.label}
+            </span>
+          )}
+          {stamp && !live && (
+            <span title={stampTitle} className="ml-auto shrink-0 tabular-nums">
+              {ago(stamp)}
+            </span>
+          )}
+        </p>
+      )}
       {entries.length > 0 && <CardMenuButton entries={entries} open={menuOpen} onOpenChange={setMenuOpen} />}
     </div>
   );
 }
 
-/** Time since `since` (unix seconds): "<1 min", "12 min", "1 h 5 min"; ticks every 15 seconds. */
-function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(() => Date.now());
+/** Time since `since` (unix seconds); ticks every 15 seconds. */
+export function Elapsed({ since, className }: { since: number; className?: string }) {
+  const [, setTick] = useState(0);
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 15_000);
+    const t = setInterval(() => setTick((n) => n + 1), 15_000);
     return () => clearInterval(t);
   }, []);
-  const min = Math.max(0, Math.floor((now / 1000 - since) / 60));
-  const text = min < 1 ? "<1 min" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
-  return <span className="ml-auto shrink-0 tabular-nums">{text}</span>;
+  return <span className={cn("ml-auto shrink-0 text-muted-foreground tabular-nums", className)}>{elapsed(since)}</span>;
 }

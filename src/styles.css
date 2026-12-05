@@ -38,3 +38,161 @@ textarea {
 :root[data-input="keyboard"] :is([role="listitem"], [role="listitem"] *, [data-reveal]) {
   transition: none;
 }
+
+/* Toasts sit above the status bar (2rem tall), not on it. */
+[data-slot="toast-viewport"] {
+  --safe-bottom: 2rem;
+}
+
+/*
+ * Board status hues. Nova is neutral, so the five board states get their own
+ * colours here; requested as Glaze tokens in its Inbox. Each passes 4.5:1 as
+ * text on the page background in its mode.
+ */
+:root {
+  --status-inbox: oklch(0.5 0.03 262);
+  --status-open: oklch(0.5 0.17 256);
+  --status-wip: oklch(0.5 0.21 296);
+  --status-done: oklch(0.48 0.12 156);
+  --status-needs: oklch(0.5 0.12 62);
+  --status-error: var(--destructive);
+  --status-tint: 5%;
+  --status: var(--status-inbox);
+}
+
+.dark {
+  --status-inbox: oklch(0.76 0.03 262);
+  --status-open: oklch(0.76 0.12 256);
+  --status-wip: oklch(0.78 0.13 296);
+  --status-done: oklch(0.8 0.15 156);
+  --status-needs: oklch(0.83 0.14 82);
+  --status-tint: 4%;
+}
+
+[data-status="inbox"] { --status: var(--status-inbox); }
+[data-status="open"] { --status: var(--status-open); }
+[data-status="wip"] { --status: var(--status-wip); }
+[data-status="done"] { --status: var(--status-done); }
+[data-status="needs"] { --status: var(--status-needs); }
+[data-status="error"] { --status: var(--status-error); }
+
+@theme inline {
+  --color-status: var(--status);
+  --color-status-inbox: var(--status-inbox);
+  --color-status-open: var(--status-open);
+  --color-status-wip: var(--status-wip);
+  --color-status-done: var(--status-done);
+  --color-status-needs: var(--status-needs);
+}
+
+/* A surface washed with its status hue: a board column, a counter tile. */
+@utility status-surface {
+  background-color: color-mix(in oklab, var(--status) var(--status-tint), var(--background));
+}
+
+/* ----- work in progress ----- */
+
+@property --live-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes live-orbit {
+  to {
+    --live-angle: 360deg;
+  }
+}
+
+@keyframes live-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes live-dot {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(0.72);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes live-stripe {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 16px 0;
+  }
+}
+
+/* A light that travels round the edge of whatever is being worked on. */
+@utility live-ring {
+  position: relative;
+  box-shadow:
+    0 0 0 1px color-mix(in oklch, var(--status) 28%, transparent),
+    0 8px 24px -12px color-mix(in oklch, var(--status) 55%, transparent);
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    padding: 1.5px;
+    border-radius: inherit;
+    background: conic-gradient(from var(--live-angle), transparent 0 58%, var(--status) 88%, transparent 100%);
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    animation: live-orbit 2.8s linear infinite;
+    pointer-events: none;
+  }
+}
+
+/* Text with a highlight passing through it: "Agent working". */
+@utility live-text {
+  color: transparent;
+  background-image: linear-gradient(
+    100deg,
+    var(--status) 0 38%,
+    color-mix(in oklab, var(--status) 35%, var(--background)) 50%,
+    var(--status) 62% 100%
+  );
+  background-size: 200% 100%;
+  background-clip: text;
+  animation: live-shimmer 2.2s linear infinite;
+}
+
+/* The moving fill of the step that is running now. */
+@utility live-stripe {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--status) 0 4px,
+    color-mix(in oklch, var(--status) 45%, transparent) 4px 8px
+  );
+  background-size: 16px 100%;
+  animation: live-stripe 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-ring::before {
+    animation: none;
+    background: var(--status);
+    opacity: 0.5;
+  }
+  .live-text {
+    animation: none;
+    color: var(--status);
+    background: none;
+  }
+  .live-stripe,
+  .live-glyph > * {
+    animation: none !important;
+  }
+}

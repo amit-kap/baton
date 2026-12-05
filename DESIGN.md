@@ -1,0 +1,152 @@
+---
+version: alpha
+name: Baton
+description: A personal Mac app that shows a project's backlog as a board and lets an agent work through it. Neutral Glaze Nova UI, compact density, hue reserved for board state.
+colors:
+  background: "oklch(1 0 0)"
+  foreground: "oklch(0.145 0 0)"
+  card: "oklch(1 0 0)"
+  muted: "oklch(0.97 0 0)"
+  muted-foreground: "oklch(0.556 0 0)"
+  border: "oklch(0.922 0 0)"
+  ring: "oklch(0.708 0 0)"
+  sidebar: "oklch(0.985 0 0)"
+  destructive: "oklch(0.577 0.245 27.325)"
+  status-inbox: "oklch(0.5 0.03 262)"
+  status-open: "oklch(0.5 0.17 256)"
+  status-wip: "oklch(0.5 0.21 296)"
+  status-done: "oklch(0.48 0.12 156)"
+  status-needs: "oklch(0.5 0.12 62)"
+  status-error: "oklch(0.577 0.245 27.325)"
+typography:
+  sans:
+    fontFamily: Geist Variable
+  mono:
+    fontFamily: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas
+  caption:
+    fontFamily: Geist Variable
+    fontSize: 0.75rem
+    lineHeight: 1.33
+  body:
+    fontFamily: Geist Variable
+    fontSize: 0.875rem
+    lineHeight: 1.43
+  title:
+    fontFamily: Geist Variable
+    fontSize: 1rem
+    lineHeight: 1.5
+    fontWeight: 600
+rounded:
+  base: 0.625rem
+spacing:
+  base: 0.25rem
+---
+
+## Overview
+
+Baton is a dense, quiet work surface. The board must show hierarchy and order at a glance, with no taglines or helper text.
+
+The base UI is neutral Glaze Nova at compact density. Colour, motion and emphasis are spent only on what the board is doing.
+
+Baton's own tokens sit on top of Glaze in `src/styles.css`. Never edit Glaze from this repo. If a token or component is missing, build it locally and request it in Glaze's backlog Inbox as a `(from Baton)` line.
+
+## Colors
+
+Neutral everywhere except board state. Hue means state, and each state has exactly one hue:
+
+- Inbox: slate (`status-inbox`)
+- Open: blue (`status-open`)
+- In progress: violet (`status-wip`)
+- Done: green (`status-done`)
+- Needs input: amber (`status-needs`)
+- Error: the destructive red (`status-error`)
+
+Apply a hue by setting `data-status` on a container, then use `text-status`, `bg-status/15` or the `status-surface` utility inside it. Never hard-code a hue in a component. Never use red for anything but error and destructive actions; "waiting for you" is amber.
+
+Tints are mixed in oklab. Mixing in oklch shifts the hues toward pink.
+
+Each status hue passes 4.5:1 as text on the page, a card, a tinted surface and its own 15% pill, in both modes (measured 2026-12-05). The one exception is error red on a pill in light mode, so error is never put on a pill.
+
+Text set straight on a tinted column (group headings, the empty line) uses `text-foreground/70`: `muted-foreground` there falls just under 4.5:1 in light mode. On cards and the page, `muted-foreground` is fine.
+
+## Themes
+
+Light and dark follow the system and are switched in the status bar. The frontmatter holds light values; dark values:
+
+| Token | Dark value |
+| --- | --- |
+| background | oklch(0.145 0 0) |
+| foreground | oklch(0.985 0 0) |
+| card | oklch(0.205 0 0) |
+| muted | oklch(0.269 0 0) |
+| muted-foreground | oklch(0.708 0 0) |
+| border | oklch(1 0 0 / 10%) |
+| ring | oklch(0.556 0 0) |
+| sidebar | oklch(0.205 0 0) |
+| destructive | oklch(0.704 0.191 22.216) |
+| status-inbox | oklch(0.76 0.03 262) |
+| status-open | oklch(0.76 0.12 256) |
+| status-wip | oklch(0.78 0.13 296) |
+| status-done | oklch(0.8 0.15 156) |
+| status-needs | oklch(0.83 0.14 82) |
+| status-error | oklch(0.704 0.191 22.216) |
+
+The surface wash (`--status-tint`) is 5% in light and 4% in dark.
+
+## Typography
+
+Geist Variable for all text, tabular numerals for every count, age and time. The monospace face is for item IDs, versions and branch names only.
+
+The scale is Glaze's: caption for metadata, labels and card footers; body for card text and controls; title for the project name and dialog text. Weight 500 marks labels and counts; 600 is for the project name and the counter numbers.
+
+## Layout
+
+All spacing is a multiple of the base step. The one exception is half a step between rows of a dense list, such as sidebar project rows.
+
+The window is a sidebar on the left, then a top bar over the board, with a full-width status bar along the bottom. Actions live at the right of the top bar. Global things live in the status bar: usage, running and needs-you counts, theme, settings and build. A counters row above the board pairs each number with the single action it calls for, shown only when the number is above zero.
+
+Board columns run Inbox, Open, In progress, Done, Needs input. They share the width equally, can be resized, and keep a minimum width; a narrow window scrolls the board sideways. Groups inside a column sit further apart than cards inside a group.
+
+Narrow windows collapse labels to icons with container queries (`@max-*`). Nothing wraps or clips; truncated text carries its full value in a tooltip.
+
+Icons come only from `lucide-react`. Never use text glyphs or hand-drawn SVG as icons. The two custom marks, `LiveGlyph` and `Donut`, are data displays, not icons.
+
+## Elevation & Depth
+
+Depth comes from tone, not shadow. The page is `background`; a column is a surface washed with its state hue; a card is the neutral `card` surface on it.
+
+Cards are borderless and carry a faint shadow that grows slightly on hover. Read-only cards (Done) drop the shadow and fade.
+
+The column carries the state colour; the card stays neutral. A card's hue appears only in its run-order badge, its live ring and its question notes.
+
+## Shapes
+
+One radius input, `rounded.base`, drives everything. Columns and counter tiles use the larger step, cards the medium step, small chips and badges the smallest. Count pills and the step bar are fully round.
+
+## Components
+
+Always use Glaze components for controls, dialogs, menus, tooltips, toasts, selects and segmented controls. Prefer `ghost` for quiet toolbar icons and `outline` for secondary actions; the filled primary button is for the one main action in a view, such as Start.
+
+A card shows only: run order (Open column only), type icon, ID, title, model and effort, and age since last update. The item dialog and its right rail carry everything else; do not add facts to the card.
+
+The item dialog is a shell: a status pill in the header, content on the left, a rail of fields on the right, actions in the footer.
+
+A card being worked on is the live card: the live ring, the shimmer text for the current step, and a five-segment stepper whose running segment is striped. Counters, sidebar rows and the status bar show the same live treatment for "work is happening now".
+
+## Motion
+
+Motion only says that something is happening. The only looping motion is "work is happening now": the live ring, the shimmer text, the striped step and the dot-matrix glyph. Everything else is a short state transition using Glaze's duration tokens.
+
+Keyboard-triggered UI does not animate: dialogs and menus opened by key appear at once, and focus moving across cards snaps. Pointer use keeps Glaze's motion.
+
+Reduced motion is honoured. Every looping effect has a static fallback that keeps the hue.
+
+## Do's and Don'ts
+
+- Do keep text and surfaces neutral unless they show board state.
+- Do set `data-status` once on a container instead of colouring each child.
+- Don't hard-code a hue, or use text glyphs or hand-drawn SVG as icons.
+- Don't add taglines or helper text.
+- Don't use spacing that is not a multiple of the base step, except half a step between rows of a dense list.
+- Don't add looping motion for anything but live work.
+- Don't edit Glaze from this repo.

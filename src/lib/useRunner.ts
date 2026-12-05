@@ -8,8 +8,8 @@ export function useRunner(paths: string[]) {
   const pending = useRef(false);
 
   const load = useCallback(async () => {
-    if (!key) return;
-    setSnap(await runnerSnapshot(key.split("\n")));
+    // With no projects there is still usage and settings to show.
+    setSnap(await runnerSnapshot(key ? key.split("\n") : []));
   }, [key]);
 
   useEffect(() => {

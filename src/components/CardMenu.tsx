@@ -76,7 +76,7 @@ export function CardMenuButton({
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
-        render={<Button variant="ghost" size="icon-xs" aria-label="Card actions" />}
+        render={<Button variant="ghost" size="icon-sm" aria-label="Card actions" />}
         className="absolute top-2 right-2 opacity-0 transition-opacity duration-(--duration-fast) group-hover/card:opacity-100 group-focus-within/card:opacity-100 data-popup-open:opacity-100"
         onDoubleClick={(e) => e.stopPropagation()}
       >
