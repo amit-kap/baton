@@ -1127,7 +1127,7 @@ impl Manager {
         self.update(project, |s| {
             s.mode = Mode::Stopped;
             s.set_running(Vec::new());
-            s.message = Some("Updated".into());
+            s.message = Some("Baton was rebuilt and reopened".into());
         });
         crate::ship::restart_self(&app);
     }

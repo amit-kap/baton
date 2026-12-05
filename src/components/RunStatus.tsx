@@ -38,6 +38,8 @@ export interface Status {
   long: string;
   /** Work is happening now. */
   live?: boolean;
+  /** How the last run ended, not a state: the top bar shows it, a list row does not. */
+  note?: boolean;
 }
 
 /**
@@ -81,7 +83,7 @@ export function runStatus(state: ProjectState | undefined, stats?: ProjectStats)
     return { hue: "needs", icon: icon(MessageCircleQuestion), short: text, long: text };
   }
   if (state?.resumeOffer) return { icon: icon(RotateCcw), short: "Was running", long: "Was running when Baton quit" };
-  return state?.message ? { icon: null, short: state.message, long: state.message } : null;
+  return state?.message ? { icon: null, short: state.message, long: state.message, note: true } : null;
 }
 
 /** A state label: icon and words, in the state's hue. */

@@ -93,7 +93,8 @@ function Row({
   const open = stats?.open ?? 0;
   const running = group === "running";
   const branchOff = project.branch !== null && project.branch !== "main";
-  const status = runStatus(state, stats);
+  const found = runStatus(state, stats);
+  const status = found?.note ? null : found;
   const runner = state?.mode === "running" || state?.mode === "pausing" || state?.mode === "waitingLimit" || state?.mode === "waitingSlot";
 
   const toggle = () => {
