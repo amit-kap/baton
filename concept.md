@@ -2,15 +2,15 @@
 name: Baton
 status: develop
 kind: tool
-version: build 11
-open: 2
+version: build 80
+open: 1
 track: personal
 platform: macos
 interest: Run my develop projects from one app instead of opening a Claude Code session each time
-next: "Amit: add a `Verify:` line to one project's AGENTS.md, then press Start in Baton"
+next: "Amit: look at UI v2 on branch `ui-v2`, then say whether to merge it to `main`"
 repo: https://github.com/amit-kap/baton
 source: Amit, 2026-12-03 (from the Projects develop flow)
-updated: 2026-12-04
+updated: 2026-12-05
 ---
 
 # Baton

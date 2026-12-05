@@ -4,6 +4,15 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 
 Earlier entries were filled in from git history on 2026-12-03.
 
+## 2026-12-05
+- **R4** `feat` A project can work 1 to 3 items at once. 2202928
+- `bug` A blocked item that main moved past runs again cleanly. 2202928
+- **D11** `ux` Item dialog: status header, a rail of fields, actions in the footer. 6e8d670
+- **D10** `ux` Board: counters with their actions, tinted resizable columns, borderless cards with run order, a clear working-now indication. 6e8d670
+- **D9** `ux` Top bar with version, branch and every action; status bar with usage rings, running and needs-you counts, theme and Settings. 6e8d670
+- **D8** `ux` Sidebar: search, sort and filter, add and remove a project; rows show open count, branch, last change and runner status. 6e8d670
+- **D6** `ax` Design rules written down in `DESIGN.md`; `AGENTS.md` points to it. 6e8d670
+
 ## 2026-12-04
 - `feat` The concept's version shows the current build number after every Baton commit. 506968f
 - `bug` Restarted items pick up fixes that landed on main while they waited. 00ae7f2
