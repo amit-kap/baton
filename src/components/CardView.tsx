@@ -6,7 +6,7 @@ import type { Current } from "../lib/api";
 import { formatCreated } from "../lib/backlog";
 import { ago, agoLong, elapsed } from "../lib/time";
 import { CardMenuButton, type MenuEntry } from "./CardMenu";
-import { PHASE_LABEL } from "./RunControls";
+import { PHASE_LABEL } from "./RunStatus";
 import { LiveGlyph } from "./ui/LiveGlyph";
 import { TypeIcon } from "./ui/TypeIcon";
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CircleAlert, Ellipsis, GitBranch, Hourglass, ListFilter, MessageCircleQuestion, Pause, Play, Plus, RotateCcw, Search, Trash2, X, FolderOpen } from "lucide-react";
+import { Ellipsis, FolderSearch, GitBranch, ListFilter, Pause, Play, Plus, Search, Trash2, X } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import {
   DropdownMenu,
@@ -18,7 +18,7 @@ import { Sidebar, SidebarContent, SidebarGroup, SidebarMenu, SidebarMenuButton, 
 import { toast } from "@amit-kap/glaze/components/toast";
 import {
   addProject,
-  openPath,
+  revealPath,
   pickFolder,
   removeProject,
   restoreProject,
@@ -29,10 +29,11 @@ import {
 } from "../lib/api";
 import { errorToast } from "../lib/notify";
 import { GROUPS, GROUP_LABEL, SORTS, SORT_LABEL, arrange, type GroupKey, type SortKey } from "../lib/projectList";
-import { agoLong, ago, clock, elapsed } from "../lib/time";
+import { agoLong, ago } from "../lib/time";
 import type { ProjectStats } from "../lib/useProjectStats";
 import { LiveGlyph } from "./ui/LiveGlyph";
-import { PHASE_LABEL } from "./RunControls";
+import { StatusLabel, runStatus } from "./RunStatus";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
 
 const SORT_KEY = "baton.sort";
 const GROUPS_KEY = "baton.groups";
@@ -71,87 +72,6 @@ function useTick(ms = 30000) {
   }, [ms]);
 }
 
-/** The third line: what the runner is doing, or what needs the user. Null when there is nothing to say. */
-function statusLine(state: ProjectState | undefined, stats: ProjectStats | undefined) {
-  const running = state?.running ?? [];
-  const first = running[0];
-  const needs = stats?.needs ?? 0;
-  let node: React.ReactNode = null;
-  let status: "wip" | "error" | "needs" | null = null;
-  let title = "";
-  let right: React.ReactNode = null;
-
-  if (state?.mode === "running" && first) {
-    status = "wip";
-    title = `${first.itemId} · ${PHASE_LABEL[first.phase] ?? first.phase}`;
-    node = (
-      <>
-        <LiveGlyph className="text-status" />
-        <span className="live-text truncate">{title}</span>
-        {running.length > 1 && <span className="shrink-0 text-muted-foreground">+{running.length - 1}</span>}
-      </>
-    );
-    right = <span className="ml-auto shrink-0 tabular-nums">{elapsed(first.startedAt)}</span>;
-  } else if (state?.mode === "pausing") {
-    title = `Pausing after ${first?.itemId ?? state.current?.itemId ?? "this item"}`;
-    node = (
-      <>
-        <Pause className="size-3 shrink-0" />
-        <span className="truncate">{title}</span>
-      </>
-    );
-  } else if (state?.mode === "waitingLimit") {
-    title = state.waitUntil ? `Holding until ${clock(state.waitUntil)}` : "Holding";
-    node = (
-      <>
-        <Hourglass className="size-3 shrink-0" />
-        <span className="truncate">{title}</span>
-      </>
-    );
-  } else if (state?.mode === "waitingSlot") {
-    title = "Waiting for a slot";
-    node = (
-      <>
-        <Hourglass className="size-3 shrink-0" />
-        <span className="truncate">{title}</span>
-      </>
-    );
-  } else if (state?.mode === "blocked") {
-    status = "error";
-    title = state.message ?? "Blocked";
-    node = (
-      <>
-        <CircleAlert className="size-3 shrink-0 text-status" />
-        <span className="truncate">{title}</span>
-      </>
-    );
-  } else if (needs > 0) {
-    status = "needs";
-    title = needs === 1 ? "1 needs input" : `${needs} need input`;
-    node = (
-      <>
-        <MessageCircleQuestion className="size-3 shrink-0 text-status" />
-        <span className="truncate">{title}</span>
-      </>
-    );
-  } else if (state?.resumeOffer) {
-    title = "Was running";
-    node = (
-      <>
-        <RotateCcw className="size-3 shrink-0" />
-        <span className="truncate">{title}</span>
-      </>
-    );
-  }
-  if (!node) return null;
-  return (
-    <span data-status={status ?? undefined} title={title} className="flex min-w-0 items-center gap-2 text-xs font-normal text-muted-foreground">
-      {node}
-      {right}
-    </span>
-  );
-}
-
 function Row({
   project,
   group,
@@ -173,7 +93,7 @@ function Row({
   const open = stats?.open ?? 0;
   const running = group === "running";
   const branchOff = project.branch !== null && project.branch !== "main";
-  const line = statusLine(state, stats);
+  const status = runStatus(state, stats);
   const runner = state?.mode === "running" || state?.mode === "pausing" || state?.mode === "waitingLimit" || state?.mode === "waitingSlot";
 
   const toggle = () => {
@@ -200,6 +120,8 @@ function Row({
     }
   };
 
+  // Every row has the same two lines, whatever the project's state or data:
+  // the name with its state, then branch, open items and last change. The menu has its own place at the end of line two.
   return (
     <SidebarMenuItem
       onContextMenu={(e) => {
@@ -208,46 +130,38 @@ function Row({
         setMenuOpen(true);
       }}
     >
-      <SidebarMenuButton isActive={active} onClick={onSelect} title={project.path} className="h-auto flex-col items-stretch gap-1 p-2">
-        {running && (
-          <span data-status="wip" aria-hidden className="pointer-events-none absolute top-2 bottom-2 left-0 w-0.5 rounded-full bg-status" />
-        )}
-        <span className="flex items-center gap-2">
-          <span dir="auto" title={project.name} className="min-w-0 truncate text-sm font-medium">
+      <SidebarMenuButton isActive={active} onClick={onSelect} title={project.path} className="h-auto flex-col items-stretch gap-0 px-2 py-1">
+        <span className="flex h-6 items-center gap-2">
+          <span dir="auto" title={project.name} className="min-w-0 flex-1 truncate text-left text-sm font-medium">
             {project.name}
           </span>
-          {open > 0 && (
-            <span
-              title={`${open} open`}
-              className="ml-auto shrink-0 text-xs font-normal tabular-nums text-muted-foreground group-focus-within/menu-item:invisible group-hover/menu-item:invisible"
-            >
-              {open}
-            </span>
-          )}
+          {status && <StatusLabel status={status} className="max-w-[50%] shrink-0 font-normal" />}
         </span>
-        <span className="flex items-center gap-2 text-xs font-normal text-muted-foreground">
-          {project.branch !== null && (
-            <span
-              data-status={branchOff ? "needs" : undefined}
-              title={branchOff ? "Not on main: board edits won't run" : undefined}
-              className={`flex min-w-0 items-center gap-1 ${branchOff ? "text-status" : ""}`}
-            >
-              <GitBranch className="size-3 shrink-0" />
-              <span className="truncate">{project.branch}</span>
-            </span>
-          )}
+        <span className="flex h-6 items-center gap-1 pr-6 text-xs font-normal text-muted-foreground">
+          <span
+            data-status={branchOff ? "needs" : undefined}
+            title={branchOff ? "Not on main: board edits won't run" : undefined}
+            className={`flex min-w-0 items-center gap-1 ${branchOff ? "text-status" : ""}`}
+          >
+            <GitBranch aria-hidden className="size-3 shrink-0" />
+            <span className="truncate">{project.branch ?? "No branch"}</span>
+          </span>
+          <span aria-hidden>·</span>
+          <span className="shrink-0 tabular-nums">{open} open</span>
           {project.backlogChanged !== null && (
-            <span title={agoLong(project.backlogChanged)} className="ml-auto shrink-0 tabular-nums">
-              {ago(project.backlogChanged)}
-            </span>
+            <>
+              <span aria-hidden>·</span>
+              <span title={`Backlog changed ${agoLong(project.backlogChanged)}`} className="shrink-0 tabular-nums">
+                {ago(project.backlogChanged)} ago
+              </span>
+            </>
           )}
         </span>
-        {line}
       </SidebarMenuButton>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger
-          render={<Button variant="ghost" size="icon-sm" aria-label="Project actions" />}
-          className="absolute top-1 right-1 opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 data-popup-open:opacity-100"
+          render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${project.name}`} />}
+          className="absolute right-1 bottom-1 opacity-0 transition-opacity duration-(--duration-fast) group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 data-popup-open:opacity-100"
         >
           <Ellipsis />
         </DropdownMenuTrigger>
@@ -256,9 +170,9 @@ function Row({
             {runner ? <Pause /> : <Play />}
             {runner ? "Pause" : "Start"}
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => openPath(project.path).catch((e) => errorToast("Could not open the folder", e))}>
-            <FolderOpen />
-            Open folder
+          <DropdownMenuItem onClick={() => revealPath(project.path).catch((e) => errorToast("Could not show the folder", e))}>
+            <FolderSearch />
+            Reveal in Finder
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" disabled={running} onClick={() => void remove()}>
@@ -275,6 +189,11 @@ export function ProjectList({ projects, selected, onSelect, states, stats, onCha
   const [sort, setSort] = useState<SortKey>(savedSort);
   const [show, setShow] = useState<GroupKey[]>(savedGroups);
   const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const closeSearch = () => {
+    setQuery("");
+    setSearching(false);
+  };
   useTick();
 
   const pickSort = (k: SortKey) => {
@@ -303,38 +222,23 @@ export function ProjectList({ projects, selected, onSelect, states, stats, onCha
 
   return (
     <Sidebar collapsible="none" className="h-full w-full">
-      <div data-tauri-drag-region className="h-12 shrink-0" />
-      <div className="flex items-center gap-1 px-2 pb-2">
-        <InputGroup className="min-w-0 flex-1">
-          <InputGroupAddon>
+      <div data-tauri-drag-region className="flex h-12 shrink-0 items-center justify-end gap-1 px-2 text-muted-foreground">
+        <Tooltip>
+          <TooltipTrigger
+            render={<Button variant="ghost" size="icon-sm" aria-label="Search projects" aria-pressed={searching} onClick={() => (searching ? closeSearch() : setSearching(true))} />}
+          >
             <Search />
-          </InputGroupAddon>
-          <InputGroupInput
-            aria-label="Search projects"
-            placeholder="Search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query) {
-                e.preventDefault();
-                e.stopPropagation();
-                setQuery("");
-              }
-            }}
-          />
-          {query && (
-            <InputGroupAddon align="inline-end">
-              <InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => setQuery("")}>
-                <X />
-              </InputGroupButton>
-            </InputGroupAddon>
-          )}
-        </InputGroup>
+          </TooltipTrigger>
+          <TooltipContent>Search projects</TooltipContent>
+        </Tooltip>
         <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Sort and filter" className="relative" />}>
-            <ListFilter />
-            {filtered && <span aria-hidden className="absolute top-0 right-0 size-1.5 rounded-full bg-primary" />}
-          </DropdownMenuTrigger>
+          <Tooltip>
+            <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Sort and filter" className="relative" />} />}>
+              <ListFilter />
+              {filtered && <span aria-hidden className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary" />}
+            </TooltipTrigger>
+            <TooltipContent>Sort and filter</TooltipContent>
+          </Tooltip>
           <DropdownMenuContent align="end" className="min-w-48">
             <DropdownMenuGroup>
               <DropdownMenuLabel>Sort</DropdownMenuLabel>
@@ -357,16 +261,48 @@ export function ProjectList({ projects, selected, onSelect, states, stats, onCha
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button variant="ghost" size="icon-sm" aria-label="Add project" onClick={() => void add()}>
-          <Plus />
-        </Button>
+        <Tooltip>
+          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Add project" onClick={() => void add()} />}>
+            <Plus />
+          </TooltipTrigger>
+          <TooltipContent>Add a project folder</TooltipContent>
+        </Tooltip>
       </div>
+      {searching && (
+        <div className="px-2 pb-2">
+          <InputGroup>
+            <InputGroupAddon>
+              <Search />
+            </InputGroupAddon>
+            <InputGroupInput
+              autoFocus
+              aria-label="Search projects"
+              placeholder="Search projects"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onBlur={() => !query && setSearching(false)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeSearch();
+                }
+              }}
+            />
+            <InputGroupAddon align="inline-end">
+              <InputGroupButton size="icon-xs" aria-label="Close search" onClick={closeSearch}>
+                <X />
+              </InputGroupButton>
+            </InputGroupAddon>
+          </InputGroup>
+        </div>
+      )}
       <SidebarContent className="gap-4">
         {arranged.length === 0 ? (
           <div className="flex flex-col items-center gap-2 p-4 text-center text-sm text-muted-foreground">
             <p>{query ? "No projects match" : filtered ? "Nothing in the groups shown" : "No projects match"}</p>
             {query && (
-              <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+              <Button variant="ghost" size="sm" onClick={closeSearch}>
                 Clear search
               </Button>
             )}

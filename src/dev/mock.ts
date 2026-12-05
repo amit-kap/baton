@@ -318,6 +318,7 @@ const commands: Record<string, (a: Args) => unknown> = {
     changed();
   },
   open_path: ({ path }) => console.info("open", path),
+  reveal_path: ({ path }) => console.info("reveal", path),
   triage: async () => {
     await wait(1500);
     return JSON.stringify({ type: "bug", group: "Canvas", letter: "C", title: "Fill picker jumps on kind switch", body: "The popover moves 194 px when Gradient is chosen near the window's bottom.\nDone when the switch stays under the pointer.", model: "sonnet", effort: "medium", duplicateOf: null });

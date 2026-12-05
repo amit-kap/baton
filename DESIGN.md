@@ -61,7 +61,11 @@ Neutral everywhere except board state. Hue means state, and each state has exact
 - Needs input: amber (`status-needs`)
 - Error: the destructive red (`status-error`)
 
-Apply a hue by setting `data-status` on a container, then use `text-status`, `bg-status/15` or the `status-surface` utility inside it. Never hard-code a hue in a component. Never use red for anything but error and destructive actions; "waiting for you" is amber.
+Apply a hue by setting `data-status` on a container, then use `text-status`, `bg-status/15` or the `status-surface` utility inside it. Never hard-code a hue in a component.
+
+Hue belongs to state, never to data. A number, a bar or a date stays neutral; only the word that names a state carries its hue. Usage is the example: the bar and the percentage are neutral, and the word "holding" beside them is amber.
+
+Amber means waiting: for you (needs input, a branch that is not `main`) or for a limit (holding). Red is only for errors, blocked projects and destructive actions. Violet is only for work happening now.
 
 Tints are mixed in oklab. Mixing in oklch shifts the hues toward pink.
 
@@ -71,7 +75,7 @@ Text set straight on a tinted column (group headings, the empty line) uses `text
 
 ## Themes
 
-Light and dark follow the system and are switched in the status bar. The frontmatter holds light values; dark values:
+Light and dark follow the system. The status bar has one icon button that shows the current mode and opens a menu of the three; Settings has the same choice as a labelled control. The frontmatter holds light values; dark values:
 
 | Token | Dark value |
 | --- | --- |
@@ -97,19 +101,27 @@ The surface wash (`--status-tint`) is 5% in light and 4% in dark.
 
 Geist Variable for all text, tabular numerals for every count, age and time. The monospace face is for item IDs, versions and branch names only.
 
-The scale is Glaze's: caption for metadata, labels and card footers; body for card text and controls; title for the project name and dialog text. Weight 500 marks labels and counts; 600 is for the project name and the counter numbers.
+The scale is Glaze's: caption for metadata, labels and card footers; body for card text and controls; title for the project name and dialog text. Weight 500 marks labels and counts; 600 is for the project name and the title of an item in its dialog.
 
 ## Layout
 
 All spacing is a multiple of the base step. The one exception is half a step between rows of a dense list, such as sidebar project rows.
 
-The window is a sidebar on the left, then a top bar over the board, with a full-width status bar along the bottom. Actions live at the right of the top bar. Global things live in the status bar: usage, running and needs-you counts, theme, settings and build. A counters row above the board pairs each number with the single action it calls for, shown only when the number is above zero.
+The window is a sidebar on the left, then a top bar over the board, with a full-width status bar along the bottom.
+
+The top bar reads left to right as information, then controls. Left: the project name, its version, its branch and what the runner is doing. Right: the project's run settings (model, effort, items at once) and Start, Pause and Stop now. Nothing else goes there.
+
+An action that belongs to one column lives at the end of that column's header: New item on Inbox, Suggest models on Open. A view action shows only while it applies: Equal widths appears in the top bar after a column was resized.
+
+Global things live in the status bar: usage, running and needs-you counts, theme, settings and build.
+
+A sidebar row has the same two lines in every state: the name with the runner's state beside it, then branch, open count and last change. The row's menu button appears on hover in space the second line keeps free, so it never covers a value. A number never stands without its unit or label.
 
 Board columns run Inbox, Open, In progress, Done, Needs input. They share the width equally, can be resized, and keep a minimum width; a narrow window scrolls the board sideways. Groups inside a column sit further apart than cards inside a group.
 
 Narrow windows collapse labels to icons with container queries (`@max-*`). Nothing wraps or clips; truncated text carries its full value in a tooltip.
 
-Icons come only from `lucide-react`. Never use text glyphs or hand-drawn SVG as icons. The two custom marks, `LiveGlyph` and `Donut`, are data displays, not icons.
+Icons come only from `lucide-react`. Never use text glyphs or hand-drawn SVG as icons. The custom mark `LiveGlyph` is a data display, not an icon.
 
 ## Elevation & Depth
 
@@ -121,17 +133,21 @@ The column carries the state colour; the card stays neutral. A card's hue appear
 
 ## Shapes
 
-One radius input, `rounded.base`, drives everything. Columns and counter tiles use the larger step, cards the medium step, small chips and badges the smallest. Count pills and the step bar are fully round.
+One radius input, `rounded.base`, drives everything. Columns use the larger step, cards the medium step, small chips and badges the smallest. Count pills and the step bar are fully round.
 
 ## Components
 
 Always use Glaze components for controls, dialogs, menus, tooltips, toasts, selects and segmented controls. Prefer `ghost` for quiet toolbar icons and `outline` for secondary actions; the filled primary button is for the one main action in a view, such as Start.
 
-A card shows only: run order (Open column only), type icon, ID, title, model and effort, and age since last update. The item dialog and its right rail carry everything else; do not add facts to the card.
+A card shows only: run order (Open column only), type icon, ID, title, model and effort, and age since last update. The item dialog carries everything else; do not add facts to the card.
 
-The item dialog is a shell: a status pill in the header, content on the left, a rail of fields on the right, actions in the footer.
+The item dialog is one column. The header has the status pill, the ID, the run order, the dates and Close. Then the title at heading size and the text, both edited in place with no box around them. Then one row of properties (type, group, model, effort), each a quiet select beside its name. Actions sit in the footer; a read-only item has no footer. The only boxed field is the answer to a question.
 
-A card being worked on is the live card: the live ring, the shimmer text for the current step, and a five-segment stepper whose running segment is striped. Counters, sidebar rows and the status bar show the same live treatment for "work is happening now".
+Usage is a thin neutral bar with a tick at the hold level, the percentage, and the reset time.
+
+Settings has sections in a list on the left; each setting is a row with its name, a sentence on what it does, and its control. A new setting goes into a section; a new area gets its own section.
+
+A card being worked on is the live card: the live ring, the shimmer text for the current step, and a five-segment stepper whose running segment is striped. Sidebar rows, the top bar and the status bar show the same live treatment for "work is happening now".
 
 ## Motion
 
@@ -146,7 +162,9 @@ Reduced motion is honoured. Every looping effect has a static fallback that keep
 - Do keep text and surfaces neutral unless they show board state.
 - Do set `data-status` once on a container instead of colouring each child.
 - Don't hard-code a hue, or use text glyphs or hand-drawn SVG as icons.
-- Don't add taglines or helper text.
+- Don't add taglines or helper text. Two exceptions: Settings explains every setting in a sentence, and an icon-only button has a tooltip that says what it does.
+- Don't show a bare number, or let a hover control cover a value.
+- Don't colour data; colour the word that names the state.
 - Don't use spacing that is not a multiple of the base step, except half a step between rows of a dense list.
 - Don't add looping motion for anything but live work.
 - Don't edit Glaze from this repo.

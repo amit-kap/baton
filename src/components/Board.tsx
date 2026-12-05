@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowUpToLine,
@@ -14,7 +14,6 @@ import {
   FolderOpen,
   Gauge,
   Inbox,
-  ListOrdered,
   MessageSquareReply,
   OctagonX,
   Pause,
@@ -64,12 +63,10 @@ import {
   cardKey,
   splitTitle,
 } from "../lib/backlog";
-import { MODE_LABEL } from "./RunControls";
-import { openPath, type Current, type Mode, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
+import { openPath, type Current, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
 import { useCardModels } from "../lib/useCardModels";
 import { useCardCreated } from "../lib/useCardCreated";
 import { useCardUpdated } from "../lib/useCardUpdated";
-import { Counters, type Counter } from "./Counters";
 import { LiveGlyph } from "./ui/LiveGlyph";
 import { CardView } from "./CardView";
 import { CardDialog, type DialogTarget, type Setting, type Spot } from "./CardDialog";
@@ -88,10 +85,7 @@ interface Props {
   onStopNow?: () => void;
   /** The items the runner is working on: shown in WIP, fixed in place, each with its step and since when. */
   running?: Current[];
-  /** How many items this project works on at once. */
-  maxItems?: number;
-  mode?: Mode;
-  /** Where in the top bar the board's own buttons go. */
+  /** Where in the top bar the board's own button goes. */
   actionsSlot?: HTMLElement | null;
   onAnswer?: (id: string, answer: string) => Promise<void>;
 }
@@ -155,13 +149,15 @@ const COLUMN = "status-surface flex h-full min-w-0 flex-col rounded-lg transitio
 // Lanes (groups) sit 16 px apart, cards inside a lane 8 px apart.
 const LIST = "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-2 pt-0 [scrollbar-width:thin]";
 
-function ColumnHeader({ id, title, count, live }: { id: HeaderId; title: string; count: number; live?: boolean }) {
+/** `children`: the column's own action, at the end of the header. */
+function ColumnHeader({ id, title, count, live, children }: { id: HeaderId; title: string; count: number; live?: boolean; children?: ReactNode }) {
   const Icon = STATUS[id];
   return (
-    <div className="flex h-10 shrink-0 items-center gap-2 px-3">
+    <div className="flex h-10 shrink-0 items-center gap-2 pr-2 pl-3">
       {live ? <LiveGlyph className="mx-0.5 text-status" /> : <Icon size={16} aria-hidden className="shrink-0 text-status" />}
       <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
       <span className="rounded-full bg-status/15 px-2 text-xs/5 font-medium text-status tabular-nums">{count}</span>
+      {children && <span className="ml-auto flex shrink-0 items-center">{children}</span>}
     </div>
   );
 }
@@ -176,7 +172,7 @@ const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-
 
 const NONE: Current[] = [];
 
-export function Board({ backlog, changelog, apply, dir, onStopNow, running = NONE, maxItems = 1, mode = "stopped", actionsSlot = null, onAnswer }: Props) {
+export function Board({ backlog, changelog, apply, dir, onStopNow, running = NONE, actionsSlot = null, onAnswer }: Props) {
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
   const done = useMemo(() => (changelog ? parseChangelog(changelog, 20) : []), [changelog]);
   const finished = useMemo(() => (changelog ? doneStats(changelog) : { total: 0, today: 0, week: 0 }), [changelog]);
@@ -546,91 +542,47 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // ----- counters -----
-
+  // An Open card's place in the run order: 1 runs next.
   const ready = board.cards.filter((c) => c.column === "open" && c.id && !isLive(c));
   const runOrder = new Map(ready.map((c, i) => [c.key, i + 1]));
-  const waiting = board.cards.filter((c) => c.column === "needs");
-  const untriaged = board.cards.filter((c) => !c.id && (c.column === "inbox" || c.column === "open"));
   const noModel = unsetCards(board, settings, isLive);
-  const counters: Counter[] = [
-    {
-      key: "running",
-      status: "wip",
-      icon: CircleDot,
-      label: "Running",
-      value: running.length,
-      sub: running.length ? `of ${maxItems} · ${running.map((r) => r.itemId).join(", ")}` : mode === "stopped" ? `of ${maxItems}` : MODE_LABEL[mode],
-      live: running.length > 0,
-    },
-    { key: "ready", status: "open", icon: ListOrdered, label: "Ready", value: ready.length, sub: ready[0] ? `Next ${ready[0].id}` : undefined },
-    {
-      key: "needs",
-      status: "needs",
-      icon: CircleAlert,
-      label: "Needs input",
-      value: waiting.length,
-      action: { label: "Answer", onClick: () => openCard(waiting[0], "needs", false, true) },
-    },
-    {
-      key: "triage",
-      status: "inbox",
-      icon: Inbox,
-      label: "To triage",
-      value: untriaged.length,
-      action: {
-        label: "Triage",
-        busy: Object.values(triages).some((t) => t.status === "loading"),
-        onClick: () => startTriage(untriaged[0], { group: openGroups[0] ?? null, beforeRaw: null }),
-      },
-    },
-    {
-      key: "model",
-      status: "open",
-      icon: Cpu,
-      label: "No model",
-      value: noModel.length,
-      action: { label: "Suggest", busy: suggest?.status === "loading", onClick: startSuggest },
-    },
-    {
-      key: "done",
-      status: "done",
-      icon: CircleCheck,
-      label: "Done",
-      value: finished.total,
-      sub: finished.today ? `${finished.today} today` : finished.week ? `${finished.week} this week` : undefined,
-    },
-  ];
 
+  // After a column was dragged, the way back to equal widths shows in the top bar.
   const toolbar =
     actionsSlot &&
+    uneven(widths) &&
     createPortal(
-      <>
-        <Tooltip>
-          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Suggest models" disabled={!!suggest} onClick={startSuggest} />}>
-            {suggest?.status === "loading" ? <Spinner className="size-4" /> : <Sparkles />}
-          </TooltipTrigger>
-          <TooltipContent>Suggest models</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Equal column widths" disabled={!uneven(widths)} onClick={equalWidths} />}>
-            <Columns3 />
-          </TooltipTrigger>
-          <TooltipContent>Equal column widths</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger render={<Button variant="outline" size="sm" onClick={() => setDialog({ kind: "new" })} />}>
-            <Plus />
-            <span className="@max-2xl:hidden">New item</span>
-          </TooltipTrigger>
-          <TooltipContent className="flex items-center gap-2">
-            Add to Inbox
-            <Kbd>N</Kbd>
-          </TooltipContent>
-        </Tooltip>
-      </>,
+      <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={equalWidths}>
+        <Columns3 />
+        Equal widths
+      </Button>,
       actionsSlot,
     );
+
+  const newItem = (
+    <Tooltip>
+      <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="New item" onClick={() => setDialog({ kind: "new" })} />}>
+        <Plus />
+      </TooltipTrigger>
+      <TooltipContent className="flex items-center gap-2">
+        New item
+        <Kbd>N</Kbd>
+      </TooltipContent>
+    </Tooltip>
+  );
+
+  // Open items without a model of their own run on the project's: one click asks Claude to pick for each.
+  const suggestButton = noModel.length > 0 && (
+    <Tooltip>
+      <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Suggest models" disabled={!!suggest} onClick={startSuggest} />}>
+        {suggest?.status === "loading" ? <Spinner className="size-4" /> : <Sparkles />}
+      </TooltipTrigger>
+      <TooltipContent className="max-w-64">
+        Suggest models: {noModel.length === 1 ? "1 item has" : `${noModel.length} items have`} no model of their own and run on the project's. Claude proposes a model and effort for
+        each; nothing changes until you accept.
+      </TooltipContent>
+    </Tooltip>
+  );
 
   const doneColumn = (
     <section
@@ -654,10 +606,9 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 pb-4">
+    <div className="flex min-h-0 flex-1 flex-col pb-4">
       {toolbar}
-      <Counters items={counters} />
-      <div className="min-h-0 flex-1 overflow-x-auto px-4">
+      <div className="min-h-0 flex-1 overflow-x-auto px-4 pt-2">
         <ResizablePanelGroup
           groupRef={groupRef}
           orientation="horizontal"
@@ -672,6 +623,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
             <Fragment key={id}>
               {i > 0 && (
                 <ResizableHandle
+                  title="Drag to resize. Double-click for equal widths."
                   onDoubleClick={equalWidths}
                   className="w-2 bg-transparent after:w-0.5 after:rounded-full after:transition-colors after:duration-(--duration-fast) hover:after:bg-border focus-visible:bg-transparent focus-visible:after:bg-ring data-[separator=active]:after:bg-ring"
                 />
@@ -745,7 +697,10 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
           }
         }}
       >
-        <ColumnHeader id={column} title={title} count={count} live={column === "wip" && running.length > 0} />
+        <ColumnHeader id={column} title={title} count={count} live={column === "wip" && running.length > 0}>
+          {column === "inbox" && newItem}
+          {column === "open" && suggestButton}
+        </ColumnHeader>
         <div role="list" className={LIST}>
           {count === 0 && !(isTarget && drop) && <Empty />}
           {ls.map((lane) => {

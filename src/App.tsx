@@ -130,7 +130,7 @@ export default function App() {
               </>
             )}
             <ResizablePanel id="board" minSize="480px">
-              <main className="flex h-full min-w-0 flex-col gap-2">
+              <main className="flex h-full min-w-0 flex-col">
                 <TopBar
                   project={current}
                   branch={board.branch}
@@ -171,8 +171,6 @@ export default function App() {
                     dir={dir ?? ""}
                     onStopNow={() => dir && runnerStop(dir).catch((e) => errorToast("Could not stop", e))}
                     running={runState?.running}
-                    maxItems={runState?.maxItems}
-                    mode={runState?.mode}
                     actionsSlot={actions}
                     onAnswer={answer}
                   />

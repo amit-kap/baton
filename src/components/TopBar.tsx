@@ -1,13 +1,11 @@
-import { GitBranch, SlidersHorizontal } from "lucide-react";
-import { Button } from "@amit-kap/glaze/components/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@amit-kap/glaze/components/popover";
-import { SegmentedControl } from "@amit-kap/glaze/components/segmented-control";
+import { GitBranch } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
 import { runnerSetMaxItems, type Project, type ProjectState } from "../lib/api";
-import { settingLabel, type Effort, type Model } from "../lib/backlog";
+import type { Effort, Model } from "../lib/backlog";
 import { errorToast } from "../lib/notify";
-import { EffortSelect, ModelSelect } from "./ModelSelects";
+import { EffortSelect, ModelSelect, OptionSelect } from "./ModelSelects";
 import { RunControls } from "./RunControls";
+import { StatusLabel, runStatus } from "./RunStatus";
 
 interface Props {
   project: Project | undefined;
@@ -17,7 +15,7 @@ interface Props {
   /** The project's default model and effort; items without their own use it. */
   setting: { model: Model; effort: Effort };
   onSetting: (model: Model, effort: Effort) => void;
-  /** The board puts its own buttons here. */
+  /** The board puts its own button here when it has one to show. */
   actionsRef: (el: HTMLDivElement | null) => void;
   /** No sidebar to its left: leave room for the window's buttons. */
   inset?: boolean;
@@ -25,60 +23,13 @@ interface Props {
 
 const ITEMS = ["1", "2", "3"] as const;
 
-/** How this project runs: the default model and effort, and how many items at once. */
-function RunSettings({ dir, state, setting, onSetting }: { dir: string } & Pick<Props, "state" | "setting" | "onSetting">) {
-  const max = state?.maxItems ?? 1;
-  return (
-    <Popover>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <PopoverTrigger
-              render={<Button variant="ghost" size="sm" aria-label={`Run settings: ${settingLabel(setting.model, setting.effort)}, ${max} at once`} className="text-muted-foreground" />}
-            />
-          }
-        >
-          <SlidersHorizontal />
-          <span className="tabular-nums @max-4xl:hidden">
-            {settingLabel(setting.model, setting.effort)} · {max} at once
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>Run settings</TooltipContent>
-      </Tooltip>
-      <PopoverContent align="end" className="w-64">
-        <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
-          <dt id="run-model" className="text-muted-foreground">
-            Model
-          </dt>
-          <dd>
-            <ModelSelect labelledBy="run-model" className="w-full" model={setting.model} onModel={(m) => onSetting(m, setting.effort)} />
-          </dd>
-          <dt id="run-effort" className="text-muted-foreground">
-            Effort
-          </dt>
-          <dd>
-            <EffortSelect labelledBy="run-effort" className="w-full" effort={setting.effort} onEffort={(e) => onSetting(setting.model, e)} />
-          </dd>
-          <dt className="text-muted-foreground">Items at once</dt>
-          <dd>
-            <SegmentedControl
-              label="Items at once"
-              size="sm"
-              className="w-full"
-              value={String(max) as (typeof ITEMS)[number]}
-              onValueChange={(v) => runnerSetMaxItems(dir, Number(v)).catch((e) => errorToast("Could not save items at once", e))}
-              options={ITEMS.map((n) => ({ value: n, label: n }))}
-            />
-          </dd>
-        </dl>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-/** The bar over the board: which project, its version and branch, then everything you can do, on the right. */
+/**
+ * The bar over the board. Left: which project, its version, branch and what it is doing.
+ * Right: how it runs (model, effort, items at once) and Start, Pause, Stop.
+ */
 export function TopBar({ project, branch, state, setting, onSetting, actionsRef, inset }: Props) {
   const off = branch !== null && branch !== "main";
+  const status = runStatus(state);
   return (
     <header data-tauri-drag-region className={`@container flex h-12 shrink-0 items-center gap-3 border-b border-border pr-4 ${inset ? "pl-20" : "pl-4"}`}>
       {project && (
@@ -96,7 +47,7 @@ export function TopBar({ project, branch, state, setting, onSetting, actionsRef,
           <TooltipTrigger
             render={<span />}
             data-status={off ? "needs" : undefined}
-            className={`flex min-w-0 shrink-[2] items-center gap-1 rounded-sm px-2 text-xs/5 ${off ? "bg-status/10 text-status" : "text-muted-foreground"}`}
+            className={`flex min-w-0 shrink-[2] items-center gap-1 rounded-sm text-xs/5 ${off ? "bg-status/10 px-2 text-status" : "text-muted-foreground"}`}
           >
             <GitBranch size={12} aria-hidden className="shrink-0" />
             <span className="truncate">{branch}</span>
@@ -104,10 +55,22 @@ export function TopBar({ project, branch, state, setting, onSetting, actionsRef,
           <TooltipContent>{off ? "Not on main: board edits are not on main and won't run" : "The checked-out branch"}</TooltipContent>
         </Tooltip>
       )}
+      {status && <StatusLabel status={status} long className="pointer-events-none shrink-[3] @max-3xl:hidden" />}
       {project && (
-        <div className="ml-auto flex min-w-0 items-center gap-2">
-          <div ref={actionsRef} className="flex shrink-0 items-center gap-1" />
-          <RunSettings dir={project.path} state={state} setting={setting} onSetting={onSetting} />
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <div ref={actionsRef} className="flex shrink-0 items-center" />
+          <div role="group" aria-label="How this project runs" className="flex items-center gap-1">
+            <ModelSelect title="Model for items that have none of their own" model={setting.model} onModel={(m) => onSetting(m, setting.effort)} />
+            <EffortSelect title="Effort for items that have none of their own" effort={setting.effort} onEffort={(e) => onSetting(setting.model, e)} />
+            <OptionSelect
+              label="Items at once"
+              title="How many items this project works on at the same time"
+              value={String(state?.maxItems ?? 1)}
+              options={ITEMS}
+              format={(n) => `${n} at once`}
+              onChange={(v) => runnerSetMaxItems(project.path, Number(v)).catch((e) => errorToast("Could not save items at once", e))}
+            />
+          </div>
           <RunControls dir={project.path} state={state} />
         </div>
       )}

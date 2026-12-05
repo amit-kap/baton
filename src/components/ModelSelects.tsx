@@ -3,6 +3,9 @@ import { EFFORTS, MODELS, type Effort, type Model } from "../lib/backlog";
 
 export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+const QUIET =
+  "[&_select]:field-sizing-content [&_select]:border-transparent [&_select]:bg-transparent [&_select]:ps-2 [&_select]:pe-6 [&_select]:shadow-none [&_select]:hover:bg-muted [&_select]:dark:bg-transparent [&_select]:dark:hover:bg-muted [&_svg]:inset-e-1 [&_svg]:size-3";
+
 /** A small native select over a list of values. */
 export function OptionSelect({
   label,
@@ -13,12 +16,18 @@ export function OptionSelect({
   format = (s) => s,
   id,
   labelledBy,
+  title,
+  quiet,
 }: {
   label: string;
   /** Id of the select, so a visible label can point at it. */
   id?: string;
   /** Id of a visible label element; replaces the `label` text as the accessible name. */
   labelledBy?: string;
+  /** A sentence on what the choice does, shown on hover. */
+  title?: string;
+  /** No box: the value reads as text until hovered. For a property beside its name. */
+  quiet?: boolean;
   value: string;
   options: readonly string[];
   onChange: (v: string) => void;
@@ -31,8 +40,10 @@ export function OptionSelect({
       id={id}
       aria-label={labelledBy ? undefined : label}
       aria-labelledby={labelledBy}
-      value={value} onChange={(e) => onChange(e.target.value)}
-      className={className}
+      title={title}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className={quiet ? `${QUIET} ${className ?? ""}` : className}
     >
       {options.map((o) => (
         <NativeSelectOption key={o} value={o}>
@@ -65,7 +76,7 @@ export function ModelSelects({
   );
 }
 
-type FieldProps = { id?: string; labelledBy?: string; className?: string };
+type FieldProps = { id?: string; labelledBy?: string; className?: string; title?: string; quiet?: boolean };
 
 /** The Model select alone. */
 export function ModelSelect({ model, onModel, ...rest }: FieldProps & { model: Model; onModel: (m: Model) => void }) {

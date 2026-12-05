@@ -483,6 +483,12 @@ fn open_path(path: String) -> Result<(), String> {
     std::process::Command::new("open").arg(path).status().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Show a file or folder selected in Finder.
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    std::process::Command::new("open").arg("-R").arg(path).status().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Watch one project folder; emits `board-changed` when backlog.md,
 /// changelog.md or concept.md changes. Replaces any earlier watch.
 #[tauri::command]
@@ -554,7 +560,8 @@ pub fn run() {
             record_created,
             set_card_model,
             set_card_models,
-            open_path
+            open_path,
+            reveal_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running Baton");
