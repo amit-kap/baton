@@ -15,7 +15,7 @@ Tauri 2 + React + TypeScript, UI built with Glaze (`@amit-kap/glaze` from npm), 
 ## Rules for any agent working here
 
 1. Read `concept.md`, this file and `backlog.md` first; for runner work also `docs/runner-design.md`.
-2. Glaze is the UI library. A missing component, bug or token goes to Glaze's backlog Inbox as one line starting `(from Baton)` (`_process/develop.md` section 11). Never edit Glaze from here.
+2. Glaze is the UI library. A missing component, bug or token goes to Glaze's backlog Inbox as one line starting `(from Baton)`, committed and pushed to Glaze's `main` at once (`_process/develop.md` section 11). Never edit Glaze from here.
 3. Baton edits other projects' `backlog.md` files: keep their exact format (sections and `- [ ] **ID** \`type\` text` lines), never reorder or drop what it does not understand, and write atomically.
 4. When an item is done, remove it from `backlog.md` and update `next`, `open` and `updated` in `concept.md`.
 
