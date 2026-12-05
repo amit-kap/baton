@@ -552,7 +552,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     actionsSlot &&
     uneven(widths) &&
     createPortal(
-      <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={equalWidths}>
+      <Button variant="ghost" className="text-muted-foreground" onClick={equalWidths}>
         <Columns3 />
         Equal widths
       </Button>,
@@ -561,7 +561,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
 
   const newItem = (
     <Tooltip>
-      <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="New item" onClick={() => setDialog({ kind: "new" })} />}>
+      <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="New item" onClick={() => setDialog({ kind: "new" })} />}>
         <Plus />
       </TooltipTrigger>
       <TooltipContent className="flex items-center gap-2">
@@ -574,7 +574,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
   // Open items without a model of their own run on the project's: one click asks Claude to pick for each.
   const suggestButton = noModel.length > 0 && (
     <Tooltip>
-      <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Suggest models" disabled={!!suggest} onClick={startSuggest} />}>
+      <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Suggest models" disabled={!!suggest} onClick={startSuggest} />}>
         {suggest?.status === "loading" ? <Spinner className="size-4" /> : <Sparkles />}
       </TooltipTrigger>
       <TooltipContent className="max-w-64">

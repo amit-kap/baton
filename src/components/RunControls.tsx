@@ -12,7 +12,7 @@ export function RunControls({ dir, state }: { dir: string; state: ProjectState |
 
   if (!active) {
     return (
-      <Button size="sm" onClick={() => call(() => runnerStart(dir), "Could not start")}>
+      <Button onClick={() => call(() => runnerStart(dir), "Could not start")}>
         <Play />
         {state?.resumeOffer || mode === "blocked" ? "Resume" : "Start"}
       </Button>
@@ -22,7 +22,7 @@ export function RunControls({ dir, state }: { dir: string; state: ProjectState |
     <>
       {(state?.running.length ?? 0) > 0 && (
         <Tooltip>
-          <TooltipTrigger render={<Button size="sm" variant="ghost" onClick={() => call(() => runnerStop(dir), "Could not stop")} />}>
+          <TooltipTrigger render={<Button variant="ghost" onClick={() => call(() => runnerStop(dir), "Could not stop")} />}>
             <Square />
             <span className="@max-3xl:hidden">Stop now</span>
           </TooltipTrigger>
@@ -30,7 +30,7 @@ export function RunControls({ dir, state }: { dir: string; state: ProjectState |
         </Tooltip>
       )}
       <Tooltip>
-        <TooltipTrigger render={<Button size="sm" variant="outline" onClick={() => call(() => runnerPause(dir), "Could not pause")} disabled={mode === "pausing"} />}>
+        <TooltipTrigger render={<Button variant="outline" onClick={() => call(() => runnerPause(dir), "Could not pause")} disabled={mode === "pausing"} />}>
           <Pause />
           Pause
         </TooltipTrigger>

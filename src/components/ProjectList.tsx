@@ -226,7 +226,7 @@ export function ProjectList({ projects, selected, onSelect, states, stats, onCha
       <div data-tauri-drag-region className="flex h-12 shrink-0 items-center justify-end gap-1 px-2 text-muted-foreground">
         <Tooltip>
           <TooltipTrigger
-            render={<Button variant="ghost" size="icon-sm" aria-label="Search projects" aria-pressed={searching} onClick={() => (searching ? closeSearch() : setSearching(true))} />}
+            render={<Button variant="ghost" size="icon" aria-label="Search projects" aria-pressed={searching} onClick={() => (searching ? closeSearch() : setSearching(true))} />}
           >
             <Search />
           </TooltipTrigger>
@@ -234,7 +234,7 @@ export function ProjectList({ projects, selected, onSelect, states, stats, onCha
         </Tooltip>
         <DropdownMenu>
           <Tooltip>
-            <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Sort and filter" className="relative" />} />}>
+            <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Sort and filter" className="relative" />} />}>
               <ListFilter />
               {filtered && <span aria-hidden className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary" />}
             </TooltipTrigger>
@@ -263,7 +263,7 @@ export function ProjectList({ projects, selected, onSelect, states, stats, onCha
           </DropdownMenuContent>
         </DropdownMenu>
         <Tooltip>
-          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Add project" onClick={() => void add()} />}>
+          <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Add project" onClick={() => void add()} />}>
             <Plus />
           </TooltipTrigger>
           <TooltipContent>Add a project folder</TooltipContent>

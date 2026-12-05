@@ -27,7 +27,7 @@ export function TitledSelect({
 }) {
   return (
     <Select value={value} items={options.map((o) => ({ value: o, label: format(o) }))} onValueChange={(v) => v !== null && onChange(v as string)}>
-      <SelectTrigger size="sm" aria-label={title}>
+      <SelectTrigger aria-label={title}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end" alignItemWithTrigger={false} className="w-auto min-w-40">

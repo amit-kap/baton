@@ -86,7 +86,7 @@ export function StatusBar({ usage, config, status, onSettings }: Props) {
           <Meter name="Weekly" w={usage.sevenDay} hold={config.weeklyHold} />
           <Tooltip>
             <TooltipTrigger
-              render={<Button variant="ghost" size="icon-sm" aria-label="Refresh usage" disabled={busy} onClick={refresh} />}
+              render={<Button variant="ghost" size="icon" aria-label="Refresh usage" disabled={busy} onClick={refresh} />}
               className="text-muted-foreground"
             >
               <RefreshCw className={cn(busy && "animate-spin")} />
@@ -99,7 +99,7 @@ export function StatusBar({ usage, config, status, onSettings }: Props) {
         {status && <StatusLabel status={status} long className="mr-2" />}
         <DropdownMenu>
           <Tooltip>
-            <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Theme" className="text-muted-foreground" />} />}>
+            <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Theme" className="text-muted-foreground" />} />}>
               <ThemeIcon />
             </TooltipTrigger>
             <TooltipContent side="top">Theme</TooltipContent>
@@ -116,7 +116,7 @@ export function StatusBar({ usage, config, status, onSettings }: Props) {
           </DropdownMenuContent>
         </DropdownMenu>
         <Tooltip>
-          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Settings" className="text-muted-foreground" onClick={onSettings} />}>
+          <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Settings" className="text-muted-foreground" onClick={onSettings} />}>
             <Settings />
           </TooltipTrigger>
           <TooltipContent side="top">Settings</TooltipContent>

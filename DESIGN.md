@@ -141,7 +141,11 @@ One radius input, `rounded.base`, drives everything. Columns use the larger step
 
 ## Components
 
-Always use Glaze components for controls, dialogs, menus, tooltips, toasts, selects and segmented controls. Prefer `ghost` for quiet toolbar icons and `outline` for secondary actions; the filled primary button is for the one main action in a view, such as Start.
+Always use Glaze components for controls, dialogs, menus, tooltips, toasts, selects and segmented controls. Buttons are used as they are: no class changes a button's size, fill or hover, only its text colour or its place in a layout.
+
+Three places restyle a Glaze component by class because Glaze has no variant for it yet: the quiet selects and the ID field in the item dialog (no border until hovered), and the usage bar (neutral fill, a tick at the hold level). Each is a request in Glaze's Inbox; swap it for the Glaze variant when one exists, and add no new restyle without filing one.
+
+Buttons in a bar (top bar, sidebar toolbar, column header, status bar, dialog header) use Glaze's default size, 28 px at compact density, so the hover fill has room around the icon. The small sizes (`sm`, `icon-sm`, `icon-xs`) are only for buttons inside dense content: a card, a list row, a field. Prefer `ghost` for quiet toolbar icons and `outline` for secondary actions; the filled primary button is for the one main action in a view, such as Start.
 
 A card shows only: run order (Open column only), type icon, ID, title, model and effort, and age since last update. The item dialog carries everything else; do not add facts to the card.
 

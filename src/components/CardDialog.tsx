@@ -191,7 +191,7 @@ function Shell({
         {lead}
         <div className="ml-auto flex min-w-0 items-center gap-2">
           {meta}
-          <Button variant="ghost" size="icon-sm" className="shrink-0 text-muted-foreground" aria-label="Close" onClick={onClose}>
+          <Button variant="ghost" size="icon" className="shrink-0 text-muted-foreground" aria-label="Close" onClick={onClose}>
             <X />
           </Button>
         </div>
