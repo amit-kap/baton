@@ -5,15 +5,6 @@ import { clock, elapsed } from "../lib/time";
 import type { ProjectStats } from "../lib/useProjectStats";
 import { LiveGlyph } from "./ui/LiveGlyph";
 
-export const MODE_LABEL: Record<ProjectState["mode"], string> = {
-  stopped: "Paused",
-  running: "Running",
-  pausing: "Pausing",
-  waitingLimit: "Holding",
-  waitingSlot: "Waiting",
-  blocked: "Blocked",
-};
-
 export const PHASE_LABEL: Record<string, string> = {
   start: "Starting",
   sync: "Pulling main",
@@ -34,17 +25,18 @@ export interface Status {
   icon: React.ReactNode;
   /** A few words, for a list row. */
   short: string;
-  /** The whole sentence, for the top bar and tooltips. */
+  /** The whole sentence, for the status bar and tooltips. */
   long: string;
   /** Work is happening now. */
   live?: boolean;
-  /** How the last run ended, not a state: the top bar shows it, a list row does not. */
+  /** How the last run ended, not a state: the status bar shows it, a list row does not. */
   note?: boolean;
 }
 
 /**
- * What a project is doing, in words: one definition for the sidebar and the top bar.
- * Null when it is idle. `stats` adds "needs input", which the runner's own state does not know.
+ * What a project is doing, in words: one definition for the sidebar and the status bar.
+ * Null when it is idle. `stats` adds the questions waiting, which the runner's own state does not know.
+ * `short` goes under a group heading (Running, Needs you), so it gives the detail and never repeats the heading.
  */
 export function runStatus(state: ProjectState | undefined, stats?: ProjectStats): Status | null {
   const mode = state?.mode ?? "stopped";
@@ -54,7 +46,8 @@ export function runStatus(state: ProjectState | undefined, stats?: ProjectStats)
 
   if (mode === "running") {
     if (running.length > 1) {
-      return { hue: "wip", icon: <LiveGlyph />, short: `${running.length} running`, long: `${running.map((r) => r.itemId).join(", ")} running`, live: true };
+      const ids = running.map((r) => r.itemId).join(", ");
+      return { hue: "wip", icon: <LiveGlyph />, short: ids, long: `${ids} running`, live: true };
     }
     if (first) {
       const step = PHASE_LABEL[first.phase] ?? first.phase;
@@ -79,8 +72,12 @@ export function runStatus(state: ProjectState | undefined, stats?: ProjectStats)
   if (mode === "blocked") return { hue: "error", icon: icon(CircleAlert), short: "Blocked", long: state?.message ?? "Blocked" };
   const needs = stats?.needs ?? 0;
   if (needs > 0) {
-    const text = needs === 1 ? "1 needs input" : `${needs} need input`;
-    return { hue: "needs", icon: icon(MessageCircleQuestion), short: text, long: text };
+    return {
+      hue: "needs",
+      icon: icon(MessageCircleQuestion),
+      short: needs === 1 ? "1 question" : `${needs} questions`,
+      long: needs === 1 ? "1 item waits for your answer" : `${needs} items wait for your answer`,
+    };
   }
   if (state?.resumeOffer) return { icon: icon(RotateCcw), short: "Was running", long: "Was running when Baton quit" };
   return state?.message ? { icon: null, short: state.message, long: state.message, note: true } : null;

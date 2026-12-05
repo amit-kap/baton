@@ -19,6 +19,7 @@
         "minWidth": 900,
         "minHeight": 520,
         "titleBarStyle": "Overlay",
+        "trafficLightPosition": { "x": 16, "y": 26 },
         "hiddenTitle": true,
         "dragDropEnabled": false
       }

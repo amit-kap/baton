@@ -7,12 +7,12 @@ import { Spinner } from "@amit-kap/glaze/components/spinner";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@amit-kap/glaze/components/resizable";
 import { Board } from "./components/Board";
 import { ProjectList } from "./components/ProjectList";
+import { runStatus } from "./components/RunStatus";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { StatusBar } from "./components/StatusBar";
 import { TopBar } from "./components/TopBar";
 import { addProject, listProjects, onBoardChanged, pickFolder, projectsRoot, runnerAnswer, runnerStop, setCardModel, type Project, type ProjectState } from "./lib/api";
 import { PROJECT_KEY, projectSetting, type Effort, type Model } from "./lib/backlog";
-import { groupOf } from "./lib/projectList";
 import { useCardModels } from "./lib/useCardModels";
 import { useProjectStats } from "./lib/useProjectStats";
 import { useRunner } from "./lib/useRunner";
@@ -103,17 +103,6 @@ export default function App() {
     }
   };
 
-  // Across all projects, for the status bar: who is working, who waits for Amit.
-  const groups = list.map((p) => ({ path: p.path, group: groupOf(p, states[p.path], stats[p.path]) }));
-  const working = groups.filter((g) => g.group === "running");
-  const waiting = groups.filter((g) => g.group === "needs");
-  /** The next project of a kind after the open one, so repeated clicks walk through them. */
-  const jump = (of: typeof groups) => () => {
-    if (!of.length) return;
-    const at = of.findIndex((g) => g.path === dir);
-    choose(of[(at + 1) % of.length].path);
-  };
-
   const hasSidebar = list.length > 0;
 
   return (
@@ -182,10 +171,7 @@ export default function App() {
         <StatusBar
           usage={snap?.usage ?? null}
           config={snap?.config ?? null}
-          running={working.length}
-          needsYou={waiting.length}
-          onShowRunning={jump(working)}
-          onShowNeedsYou={jump(waiting)}
+          status={dir ? runStatus(runState) : null}
           onSettings={() => setSettingsOpen(true)}
         />
         {snap && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} config={snap.config} onProjectsChanged={loadProjects} />}

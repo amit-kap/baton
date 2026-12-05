@@ -9,19 +9,15 @@ import { cn } from "@amit-kap/glaze/lib/utils";
 import { runnerRefreshUsage, type Config, type Usage, type Window } from "../lib/api";
 import { errorToast } from "../lib/notify";
 import { clock, nowSeconds } from "../lib/time";
-import { LiveGlyph } from "./ui/LiveGlyph";
+import { StatusLabel, type Status } from "./RunStatus";
 
 declare const __BUILD__: string;
 
 interface Props {
   usage: Usage | null;
   config: Config | null;
-  /** Projects working now, and projects waiting for Amit. */
-  running: number;
-  needsYou: number;
-  /** Jump to the first running project, or the first that needs Amit. */
-  onShowRunning?: () => void;
-  onShowNeedsYou?: () => void;
+  /** What the open project's runner says: its state, why it is blocked, or how its last run ended. */
+  status: Status | null;
   onSettings: () => void;
 }
 
@@ -67,10 +63,8 @@ const THEMES: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: "system", label: "System", icon: Monitor },
 ];
 
-const JUMP = "flex h-6 items-center gap-2 rounded-sm px-2 text-status outline-none transition-colors duration-(--duration-fast) hover:bg-status/10 focus-visible:ring-2 focus-visible:ring-ring";
-
-/** The strip along the window's bottom: plan usage on the left; what is going on across projects, theme and settings on the right. */
-export function StatusBar({ usage, config, running, needsYou, onShowRunning, onShowNeedsYou, onSettings }: Props) {
+/** The strip along the window's bottom: plan usage on the left; the open project's message, theme and settings on the right. */
+export function StatusBar({ usage, config, status, onSettings }: Props) {
   const { mode, setMode } = useTheme();
   const [busy, setBusy] = useState(false);
   const refresh = async () => {
@@ -101,21 +95,8 @@ export function StatusBar({ usage, config, running, needsYou, onShowRunning, onS
           </Tooltip>
         </div>
       )}
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        {running > 0 && (
-          <button type="button" data-status="wip" onClick={onShowRunning} className={JUMP}>
-            <LiveGlyph />
-            <span className="font-medium tabular-nums">{running} running</span>
-          </button>
-        )}
-        {needsYou > 0 && (
-          <button type="button" data-status="needs" onClick={onShowNeedsYou} className={JUMP}>
-            <span aria-hidden className="size-2 rounded-full bg-status" />
-            <span className="font-medium tabular-nums">
-              {needsYou} {needsYou === 1 ? "needs" : "need"} you
-            </span>
-          </button>
-        )}
+      <div className="ml-auto flex min-w-0 items-center gap-1">
+        {status && <StatusLabel status={status} long className="mr-2" />}
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Theme" className="text-muted-foreground" />} />}>

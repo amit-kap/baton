@@ -109,11 +109,15 @@ All spacing is a multiple of the base step. The one exception is half a step bet
 
 The window is a sidebar on the left, then a top bar over the board, with a full-width status bar along the bottom.
 
-The top bar reads left to right as information, then controls. Left: the project name, its version, its branch and what the runner is doing. Right: the project's run settings (model, effort, items at once) and Start, Pause and Stop now. Nothing else goes there.
+The top bar reads left to right as information, then controls. Left: the project name, its version and its branch. Right: the project's run settings (model, effort, items at once) and Start, Pause and Stop now. Nothing else goes there. Each run setting is a dropdown whose menu names the choice above its options.
+
+The top bar and the sidebar's toolbar are one 48 px row; the window's traffic lights are centred on it (`trafficLightPosition` in `tauri.conf.json`).
 
 An action that belongs to one column lives at the end of that column's header: New item on Inbox, Suggest models on Open. A view action shows only while it applies: Equal widths appears in the top bar after a column was resized.
 
-Global things live in the status bar: usage, running and needs-you counts, theme, settings and build.
+The status bar holds usage on the left, and on the right the open project's message, the theme, settings and build. Every message from the runner goes there and nowhere else: what it is doing, why it is blocked, how the last run ended.
+
+Say a thing once. A sidebar row sits under a group heading (Running, Needs you, Idle), so its state label gives the detail (which items, how many questions, Blocked) and never repeats the heading. A count shown in one place is not repeated in another.
 
 A sidebar row has the same two lines in every state: the name with the runner's state beside it, then branch, open count and last change. The row's menu button appears on hover in space the second line keeps free, so it never covers a value. A number never stands without its unit or label.
 
