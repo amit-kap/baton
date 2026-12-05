@@ -139,11 +139,7 @@ function Row({
           {status && <StatusIcon status={status} />}
         </span>
         <span className="flex h-6 items-center gap-1 text-xs font-normal text-muted-foreground">
-          <span
-            data-status={branchOff ? "needs" : undefined}
-            title={branchOff ? "Not on main: board edits won't run" : undefined}
-            className={`flex min-w-0 items-center gap-1 ${branchOff ? "text-status" : ""}`}
-          >
+          <span title={branchOff ? `This board shows ${project.branch}; Baton runs items from main` : undefined} className="flex min-w-0 items-center gap-1">
             <GitBranch aria-hidden className="size-3 shrink-0" />
             <span className="truncate">{project.branch ?? "No branch"}</span>
           </span>

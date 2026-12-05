@@ -43,15 +43,13 @@ export function TopBar({ project, branch, state, setting, onSetting, actionsRef,
       )}
       {branch && (
         <Tooltip>
-          <TooltipTrigger
-            render={<span />}
-            data-status={off ? "needs" : undefined}
-            className={`flex min-w-0 shrink-[2] items-center gap-1 rounded-sm text-xs/5 ${off ? "bg-status/10 px-2 text-status" : "text-muted-foreground"}`}
-          >
+          <TooltipTrigger render={<span />} className="flex min-w-0 shrink-[2] items-center gap-1 text-xs/5 text-muted-foreground">
             <GitBranch size={12} aria-hidden className="shrink-0" />
             <span className="truncate">{branch}</span>
           </TooltipTrigger>
-          <TooltipContent>{off ? "Not on main: board edits are not on main and won't run" : "The checked-out branch"}</TooltipContent>
+          <TooltipContent className="max-w-64">
+            {off ? `This board shows ${branch}. Baton runs items from main, so an edit made here while paused runs after ${branch} is merged.` : "The checked-out branch"}
+          </TooltipContent>
         </Tooltip>
       )}
       {project && (

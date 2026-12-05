@@ -65,7 +65,7 @@ Apply a hue by setting `data-status` on a container, then use `text-status`, `bg
 
 Hue belongs to state, never to data. A number, a bar or a date stays neutral; only the word that names a state carries its hue. Usage is the example: the bar and the percentage are neutral, and the word "holding" beside them is amber.
 
-Amber means waiting: for you (needs input, a branch that is not `main`) or for a limit (holding). Red is only for errors, blocked projects and destructive actions. Violet is only for work happening now.
+Amber means waiting: for you (needs input) or for a limit (holding). A branch other than `main` is information, not a state: it stays neutral, and its tooltip says the board shows that branch while Baton runs from `main`. Red is only for errors, blocked projects and destructive actions. Violet is only for work happening now.
 
 Tints are mixed in oklab. Mixing in oklch shifts the hues toward pink.
 
