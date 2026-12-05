@@ -2,7 +2,7 @@
 name: Baton
 status: develop
 kind: tool
-version: build 80
+version: build 82
 open: 1
 track: personal
 platform: macos

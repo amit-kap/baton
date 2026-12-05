@@ -5,6 +5,11 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-05
+- **D16** `ux` Settings in sections, with a sentence on every setting. 55b6427
+- **D15** `ux` Status bar: neutral usage bars with a hold tick; the theme is one icon menu; only state words carry colour. 55b6427
+- **D14** `ux` Item dialog: one column, title and text edited in place, one row of properties. 55b6427
+- **D13** `ux` Top bar: information left, run settings and Start / Pause right; New item and Suggest models moved to their column headers; counters row removed. 55b6427
+- **D12** `ux` Sidebar: quiet search, sort and add icons; every row has the same two lines; the menu covers no value; Reveal in Finder. 55b6427
 - **R4** `feat` A project can work 1 to 3 items at once. 2202928
 - `bug` A blocked item that main moved past runs again cleanly. 2202928
 - **D11** `ux` Item dialog: status header, a rail of fields, actions in the footer. 6e8d670
