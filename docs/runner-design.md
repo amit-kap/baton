@@ -11,7 +11,7 @@ Source keys (all under https://code.claude.com/docs/en/ unless a full URL is giv
 - [S2] https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan
 
 ## 0. Shape
-One serial loop per project, several projects in parallel. Each item gets its own branch and worktree.
+One loop per project, several projects in parallel. Each item gets its own branch and worktree. A project works one item at a time by default, up to three if set (section 2).
 The agent only edits files. The runner (Rust side of Tauri) owns the rest: worktrees, installs, commits, verify, merge, bookkeeping, limits, recovery.
 
 The rule that makes "no review gate" safe: **the agent's "done" is only a claim. The runner's own verify exit code on the exact commit that lands is the truth.**
@@ -118,7 +118,13 @@ Dependencies (the runner installs, before the agent starts, so no tokens are spe
 5. Reinstall whenever the lockfile changes (after the agent's work, or after a rebase).
 
 Two projects at once: separate repos, worktrees and child processes. They share only the Claude account limit (section 4) and CPU. Default cap: 2 running projects on Pro, editable.
-Within one project the loop is serial: one item at a time.
+Within one project the loop works one item at a time by default.
+
+**Several items at once (2026-12-05).** A project keeps up to `maxItems` (1–3) items in flight. Each new one is the first Open item on `main` that is not already in flight, and only the project loop's thread claims items.
+
+Agents run side by side in their own worktrees. From "commit" to push, an item holds the project's land lock, so tails run one at a time: each rebases onto, and is verified on top of, the one before. The short repo lock still covers publish, backlog commits, fetch/push and worktree add/remove (always land first, then repo).
+
+A project holds one parallel-projects slot while anything is in flight. Pause, a usage hold, Blocked or an error start nothing new and let in-flight items finish; Stop now interrupts them all. Only one item can wait as Blocked; a second is re-queued without its bookkeeping commit.
 
 Never touching his folder: every Baton git command with a working tree runs in a Baton worktree. The single exception is the fast-forward in section 3.
 
@@ -293,7 +299,7 @@ The repo stays the source of truth for content. Baton stores only what git and t
 Location: `~/Library/Application Support/Baton/`. Format: JSON with `schemaVersion`, written atomically (temp file + rename).
 
 1. `config.json`: projects root, per project `{enabled, model, maxTurns, allowedTools, envFilesToCopy}`, limit thresholds, max parallel projects, resolved tool paths, tested CLI version.
-2. `projects/<project>.json`: `mode` (`stopped | running | pausing | waitingLimit | blocked`), and `current` = `{itemId, runId, sessionId, phase, attempt, branch, worktree, baseSha, pid, pidStartedAt, startedAt}` or null; `mergePending` = `{itemId, commit}` or null.
+2. `projects/<project>.json`: `mode` (`stopped | running | pausing | waitingLimit | blocked`), and `current` = `{itemId, runId, sessionId, phase, attempt, branch, worktree, baseSha, pid, pidStartedAt, startedAt}` or null; `running` = every item in flight, oldest first (`current` is the first), and launch recovery cleans each one; `maxItems` (1–3); `mergePending` = `{itemId, commit}` or null. Ship runs once, after the last item ends.
 3. `usage.json`: `{fiveHour: {pct, resetsAt}, sevenDay: {pct, resetsAt}, asOf, source}`.
 4. `runs/...`: the per-run folders from section 5.
 

@@ -310,13 +310,16 @@ pub fn find_item(src: &str, id: &str) -> Option<Item> {
     None
 }
 
-/// The first item with an ID in Open items, in file order (any group).
-pub fn first_open_item(src: &str) -> Option<Item> {
+/// The first item with an ID in Open items, in file order (any group),
+/// skipping the IDs in `busy` (items already in flight).
+pub fn first_open_item(src: &str, busy: &[String]) -> Option<Item> {
     let d = Doc::new(src);
     let s = d.section_of(K_OPEN)?;
     for e in d.items_in(s) {
-        if e.parsed.id.is_some() {
-            return Some(d.make_item(s, &e));
+        if let Some(id) = &e.parsed.id {
+            if !busy.iter().any(|b| same_id(b, id)) {
+                return Some(d.make_item(s, &e));
+            }
         }
     }
     None
@@ -605,15 +608,23 @@ mod tests {
 
     #[test]
     fn first_open_item_is_first_in_file_order() {
-        assert_eq!(first_open_item(DUET).unwrap().id, "U22");
-        assert_eq!(first_open_item(BATON).unwrap().id, "B1");
-        assert!(first_open_item("## Inbox\n- raw\n").is_none());
+        assert_eq!(first_open_item(DUET, &[]).unwrap().id, "U22");
+        assert_eq!(first_open_item(BATON, &[]).unwrap().id, "B1");
+        assert!(first_open_item("## Inbox\n- raw\n", &[]).is_none());
     }
 
     #[test]
     fn first_open_skips_items_without_id() {
         let src = "## Open items\n- note\n- [ ] **A1** x\n";
-        assert_eq!(first_open_item(src).unwrap().id, "A1");
+        assert_eq!(first_open_item(src, &[]).unwrap().id, "A1");
+    }
+
+    #[test]
+    fn first_open_skips_items_in_flight() {
+        let src = "## Open items\n- [ ] **A1** x\n- [ ] **A2** y\n- [ ] **A3** z\n";
+        assert_eq!(first_open_item(src, &["a1".into()]).unwrap().id, "A2", "any case");
+        assert_eq!(first_open_item(src, &["A1".into(), "A2".into()]).unwrap().id, "A3");
+        assert!(first_open_item(src, &["A1".into(), "A2".into(), "A3".into()]).is_none());
     }
 
     #[test]
@@ -672,7 +683,7 @@ mod tests {
     fn move_back_to_open_goes_first() {
         let there = move_item(DUET, "C29", "Needs input", None).unwrap();
         let back = move_item(&there, "C29", "Open items", None).unwrap();
-        assert_eq!(first_open_item(&back).unwrap().id, "C29");
+        assert_eq!(first_open_item(&back, &[]).unwrap().id, "C29");
         // Every other line keeps its order.
         let strip = |s: &str| -> Vec<String> {
             lines(s).iter().filter(|l| !l.contains("**C29**")).map(|l| l.to_string()).collect()
@@ -763,7 +774,7 @@ mod tests {
         assert_eq!(count_open(src), 1);
         assert!(find_item(src, "F1").is_none());
         assert!(find_item(src, "F2").is_none());
-        assert_eq!(first_open_item(src).unwrap().id, "A1");
+        assert_eq!(first_open_item(src, &[]).unwrap().id, "A1");
     }
 
     #[test]

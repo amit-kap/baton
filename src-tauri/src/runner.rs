@@ -277,18 +277,26 @@ fn has_origin(project: &Path) -> bool {
     git(project, &["remote"]).map(|r| r.lines().any(|l| l == "origin")).unwrap_or(false)
 }
 
-// ---------- the repo lock ----------
+// ---------- the locks ----------
+//
+// Two per project, always taken in this order: `land` (one item's tail, from
+// rebase to push, minutes long) then `repo` (short: anything that reads and
+// writes `main`, the user's folder, the `_ops` worktree or the worktree list).
+// They live here, keyed by the project path, so every caller (the loop, the
+// UI's board edits and answers) gets them without passing a handle around.
 
-fn repo_mutex(project: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+/// One mutex per project and purpose, shared by the whole app.
+fn project_mutex(purpose: &'static str, project: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<(&'static str, PathBuf), Arc<Mutex<()>>>>> = OnceLock::new();
     let map = LOCKS.get_or_init(Default::default);
-    map.lock().unwrap().entry(project.to_path_buf()).or_default().clone()
+    map.lock().unwrap().entry((purpose, project.to_path_buf())).or_default().clone()
 }
 
-/// Covers "check main, publish". Also a lock file, for a second Baton.
+/// Covers "check main, publish", backlog commits, fetch and push, and
+/// worktree add/remove. Also a lock file, for a second Baton.
 fn with_repo_lock<T>(project: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let m = repo_mutex(project);
-    let _guard = m.lock().unwrap();
+    let m = project_mutex("repo", project);
+    let _guard = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let common = git(project, &["rev-parse", "--git-common-dir"])?;
     let common = if Path::new(&common).is_absolute() { PathBuf::from(common) } else { project.join(common) };
     let lock = common.join("baton.lock");
@@ -331,7 +339,7 @@ pub enum PublishError {
 fn publish(project: &Path, old: &str, commit: &str) -> Result<(), PublishError> {
     // Board edits made during the run would block the fast-forward: commit
     // them first. `main` then moves, and the landing is redone on top.
-    commit_backlog(project).map_err(PublishError::Other)?;
+    commit_backlog_unlocked(project).map_err(PublishError::Other)?;
     let main = git(project, &["rev-parse", "refs/heads/main"]).map_err(PublishError::Other)?;
     if main != old {
         return Err(PublishError::Moved);
@@ -346,23 +354,24 @@ fn publish(project: &Path, old: &str, commit: &str) -> Result<(), PublishError> 
 }
 
 /// Bring local `main` up to `origin/main` when that is a fast-forward.
+/// The fetch is under the lock too: two at once fight over `origin/main`.
 fn sync_from_origin(project: &Path) -> Result<(), String> {
     if !has_origin(project) {
         return Ok(());
     }
-    git(project, &["fetch", "--quiet", "origin", "main"])?;
-    let main = git(project, &["rev-parse", "refs/heads/main"])?;
-    let remote = match git(project, &["rev-parse", "refs/remotes/origin/main"]) {
-        Ok(r) => r,
-        Err(_) => return Ok(()),
-    };
-    if main == remote || git_ok(project, &["merge-base", "--is-ancestor", &remote, &main]) {
-        return Ok(()); // up to date, or local is ahead (an earlier push failed)
-    }
-    if !git_ok(project, &["merge-base", "--is-ancestor", &main, &remote]) {
-        return Err("main and origin/main have split; settle it by hand".into());
-    }
     with_repo_lock(project, || {
+        git(project, &["fetch", "--quiet", "origin", "main"])?;
+        let main = git(project, &["rev-parse", "refs/heads/main"])?;
+        let remote = match git(project, &["rev-parse", "refs/remotes/origin/main"]) {
+            Ok(r) => r,
+            Err(_) => return Ok(()),
+        };
+        if main == remote || git_ok(project, &["merge-base", "--is-ancestor", &remote, &main]) {
+            return Ok(()); // up to date, or local is ahead (an earlier push failed)
+        }
+        if !git_ok(project, &["merge-base", "--is-ancestor", &main, &remote]) {
+            return Err("main and origin/main have split; settle it by hand".into());
+        }
         publish(project, &main, &remote).map_err(|e| match e {
             PublishError::Blocked(m) => format!("your folder blocks pulling origin/main: {m}"),
             PublishError::Moved => "main moved; try again".into(),
@@ -371,11 +380,12 @@ fn sync_from_origin(project: &Path) -> Result<(), String> {
     })
 }
 
+/// Push `main`, one push at a time per project (two would race on `origin/main`).
 pub fn push(project: &Path) -> Result<bool, String> {
     if !has_origin(project) {
         return Ok(false);
     }
-    git(project, &["push", "--quiet", "origin", "main"]).map(|_| true)
+    with_repo_lock(project, || git(project, &["push", "--quiet", "origin", "main"]).map(|_| true))
 }
 
 // ---------- the agent ----------
@@ -662,14 +672,26 @@ fn paths(s: &Settings, project: &Path, id: &str, run_id: &str) -> Paths {
     }
 }
 
+/// An item's worktree and branch, outside a run (no run folder).
+fn item_paths(project: &Path, id: &str) -> Paths {
+    let lid = id.to_lowercase();
+    Paths { worktree: worktree_root(project).join(&lid), branch: format!("baton/{lid}"), run_dir: PathBuf::new() }
+}
+
 fn branch_exists(project: &Path, branch: &str) -> bool {
     git_ok(project, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
 }
 
+/// Adding and removing worktrees edits the repo's shared worktree list, so
+/// items running side by side take turns.
 fn ensure_worktree(project: &Path, p: &Paths) -> Result<(), String> {
     if p.worktree.join(".git").exists() {
         return Ok(());
     }
+    with_repo_lock(project, || add_worktree(project, p))
+}
+
+fn add_worktree(project: &Path, p: &Paths) -> Result<(), String> {
     if p.worktree.exists() {
         fs::remove_dir_all(&p.worktree).map_err(|e| e.to_string())?;
     }
@@ -692,15 +714,18 @@ fn ensure_worktree(project: &Path, p: &Paths) -> Result<(), String> {
 }
 
 fn remove_worktree(project: &Path, p: &Paths, drop_branch: bool) {
-    let wt = p.worktree.to_string_lossy().to_string();
-    let _ = git(project, &["worktree", "remove", "--force", &wt]);
-    if p.worktree.exists() {
-        let _ = fs::remove_dir_all(&p.worktree);
-    }
-    let _ = git(project, &["worktree", "prune"]);
-    if drop_branch {
-        let _ = git(project, &["branch", "-D", &p.branch]);
-    }
+    let _ = with_repo_lock(project, || {
+        let wt = p.worktree.to_string_lossy().to_string();
+        let _ = git(project, &["worktree", "remove", "--force", &wt]);
+        if p.worktree.exists() {
+            let _ = fs::remove_dir_all(&p.worktree);
+        }
+        let _ = git(project, &["worktree", "prune"]);
+        if drop_branch {
+            let _ = git(project, &["branch", "-D", &p.branch]);
+        }
+        Ok(())
+    });
 }
 
 /// Stop for now: commit any work to the item's branch and remove the worktree.
@@ -709,10 +734,8 @@ fn park(project: &Path, p: &Paths, id: &str) {
     if p.worktree.exists() {
         let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));
     }
-    remove_worktree(project, p, false);
-    if git_ok(project, &["merge-base", "--is-ancestor", &p.branch, "main"]) {
-        let _ = git(project, &["branch", "-D", &p.branch]);
-    }
+    let empty = git_ok(project, &["merge-base", "--is-ancestor", &p.branch, "main"]);
+    remove_worktree(project, p, empty);
 }
 
 /// Commit whatever is in the worktree; true if there was something.
@@ -771,6 +794,16 @@ fn set_build(concept: &str, dir: &Path) -> Result<String, String> {
 /// Commit an edit to backlog.md straight onto `main` (via `_ops`) and push.
 pub fn backlog_commit(project: &Path, message: &str, edit: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
     let _ = sync_from_origin(project);
+    // `_ops` is one shared worktree: one backlog commit at a time, from read to publish.
+    let committed = with_repo_lock(project, || commit_in_ops(project, message, &edit))?;
+    if committed {
+        let _ = push(project);
+    }
+    Ok(())
+}
+
+/// The edit as one commit on `main`; false when it changed nothing. Caller holds the repo lock.
+fn commit_in_ops(project: &Path, message: &str, edit: &impl Fn(&str) -> Result<String, String>) -> Result<bool, String> {
     let ops = ops_worktree(project)?;
     for _ in 0..3 {
         let old = git(project, &["rev-parse", "refs/heads/main"])?;
@@ -780,7 +813,7 @@ pub fn backlog_commit(project: &Path, message: &str, edit: impl Fn(&str) -> Resu
         let src = fs::read_to_string(&path).map_err(|e| format!("backlog.md: {e}"))?;
         let next = edit(&src)?;
         if next == src {
-            return Ok(());
+            return Ok(false);
         }
         fs::write(&path, &next).map_err(|e| e.to_string())?;
         let concept = ops.join("concept.md");
@@ -795,11 +828,8 @@ pub fn backlog_commit(project: &Path, message: &str, edit: impl Fn(&str) -> Resu
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(&ops, &args)?;
         let commit = git(&ops, &["rev-parse", "HEAD"])?;
-        match with_repo_lock(project, || Ok(publish(project, &old, &commit))) ? {
-            Ok(()) => {
-                let _ = push(project);
-                return Ok(());
-            }
+        match publish(project, &old, &commit) {
+            Ok(()) => return Ok(true),
             Err(PublishError::Moved) => continue,
             Err(PublishError::Blocked(m)) => return Err(format!("your folder blocks the backlog update: {m}")),
             Err(PublishError::Other(m)) => return Err(m),
@@ -878,6 +908,16 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
     }
 
     // ---- the agent says done: build the one commit that lands ----
+    // One item at a time from here to the push, so each rebases onto the one
+    // before it and is verified on top of it (agents still run side by side).
+    let land = project_mutex("land", project);
+    let _landing = match land.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            say(r, "commit", "waiting for another item to land");
+            land.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+    };
     say(r, "commit", "");
     commit_all(&p.worktree, &format!("{id}: work (Baton)"))?;
     let summary = verdict.summary.trim().replace('\n', " ");
@@ -1003,6 +1043,7 @@ pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
     let commit = git(project, &["rev-parse", &format!("refs/heads/{branch}")])?;
     let main = git(project, &["rev-parse", "refs/heads/main"])?;
     if !git_ok(project, &["merge-base", "--is-ancestor", &main, &commit]) {
+        requeue_blocked(project, id)?;
         return Err("main moved; run the item again".into());
     }
     match with_repo_lock(project, || Ok(publish(project, &main, &commit)))? {
@@ -1016,9 +1057,30 @@ pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
             Ok(Outcome::Done { commit, pushed, push_error })
         }
         Err(PublishError::Blocked(m)) => Ok(Outcome::Blocked { message: format!("Merged work is waiting: {m}") }),
-        Err(PublishError::Moved) => Err("main moved; run the item again".into()),
+        Err(PublishError::Moved) => {
+            requeue_blocked(project, id)?;
+            Err("main moved; run the item again".into())
+        }
         Err(PublishError::Other(m)) => Err(m),
     }
+}
+
+/// Blocked work that can no longer land as built (main moved, or another item
+/// is already the one waiting): drop its bookkeeping commit and park the work,
+/// so the card runs again from Open instead of carrying a stale changelog line.
+pub fn requeue_blocked(project: &Path, id: &str) -> Result<(), String> {
+    let p = item_paths(project, id);
+    let tip = format!("refs/heads/{}", p.branch);
+    if git(project, &["log", "-1", "--format=%s", &tip])? == format!("{id}: changelog and backlog (Baton)") {
+        if p.worktree.join(".git").exists() {
+            git(&p.worktree, &["reset", "--quiet", "--hard", "HEAD~1"])?;
+        } else {
+            let parent = git(project, &["rev-parse", &format!("{tip}~1")])?;
+            git(project, &["update-ref", &tip, &parent])?;
+        }
+    }
+    park(project, &p, id);
+    Ok(())
 }
 
 /// When the project folder is on `main` and backlog.md has uncommitted
@@ -1026,6 +1088,11 @@ pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
 /// the runner, which reads `main`, sees them. Other changes are left as they
 /// are. True when a commit was made.
 pub fn commit_backlog(project: &Path) -> Result<bool, String> {
+    with_repo_lock(project, || commit_backlog_unlocked(project))
+}
+
+/// `commit_backlog` for a caller that already holds the repo lock.
+fn commit_backlog_unlocked(project: &Path) -> Result<bool, String> {
     if git(project, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default() != "refs/heads/main" {
         return Ok(false);
     }
@@ -1053,8 +1120,7 @@ pub fn main_backlog(project: &Path) -> Result<String, String> {
 /// After a crash or quit mid-item: keep the work on its branch, drop the
 /// worktree. The card is still in Open, so the next Start picks it up.
 pub fn cleanup_after_crash(project: &Path, id: &str) -> Result<(), String> {
-    let lid = id.to_lowercase();
-    let p = Paths { worktree: worktree_root(project).join(&lid), branch: format!("baton/{lid}"), run_dir: PathBuf::new() };
+    let p = item_paths(project, id);
     if p.worktree.exists() {
         let _ = git(&p.worktree, &["rebase", "--abort"]);
         let _ = commit_all(&p.worktree, &format!("{id}: work in progress (Baton)"));

@@ -177,6 +177,23 @@ fn a_dirty_folder_blocks_the_merge_until_it_is_clean() {
 }
 
 #[test]
+fn blocked_work_that_main_moved_past_runs_again_cleanly() {
+    let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "Added.", "")));
+    fs::write(f.project.join("hello.txt"), "mine\n").unwrap();
+    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Blocked { .. }));
+    // He clears the way but commits something first: the waiting commit is stale.
+    fs::remove_file(f.project.join("hello.txt")).unwrap();
+    sh(&f.project, "echo y > y.txt && git add y.txt && git commit -qm y");
+    assert!(retry_blocked(&f.project, "D1").unwrap_err().contains("main moved"));
+    assert!(!worktree_root(&f.project).join("d1").exists(), "parked");
+    assert_eq!(git(&f.project, &["log", "-1", "--format=%s", "baton/d1"]).unwrap(), "D1: Added.", "bookkeeping dropped, work kept");
+    // The card is still in Open: running it again lands it, with one changelog line.
+    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Done { .. }));
+    assert_eq!(main_file(&f, "changelog.md").matches("**D1**").count(), 1);
+    assert!(!main_file(&f, "backlog.md").contains("**D1**"));
+}
+
+#[test]
 fn folder_on_another_branch_gets_main_by_ref_only() {
     let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "Added.", "")));
     sh(&f.project, "git switch -q -c mine");
