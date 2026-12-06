@@ -4,6 +4,9 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 
 Earlier entries were filled in from git history on 2026-12-03.
 
+## 2026-12-06
+- `bug` After a usage limit or Stop, the retry tells the agent the branch already holds its earlier work. 412d69b
+
 ## 2026-12-05
 - `ux` Sidebar rows show the state as one icon beside the name; the row menu is on the name's line. 37e1638
 - `ux` A branch other than `main` is neutral, not amber; its tooltip says the board shows that branch while Baton runs from `main`. 5baa265
