@@ -521,26 +521,53 @@ fn placement(d: &Doc, kind: usize, title: &str, item: &[String]) -> (usize, Vec<
     (at, ins)
 }
 
-/// Add `line` as the newest entry of a changelog: before the first entry
-/// line (`- **`) outside a code fence. With no entry, at the end after a
-/// blank line.
+/// Add `line` as the newest entry of a changelog: the first entry under
+/// `## Unreleased`. With no such heading, it is added as the first `## `
+/// heading (above any other, or above the first entry, or at the end when
+/// there is none) and the line goes under it. Code fences are skipped.
 pub fn add_changelog_line(src: &str, line: &str) -> String {
     let d = Doc::new(src);
     let mut lines = d.owned();
     let line = one_line(line);
-    let first = (0..lines.len()).find(|&i| !d.fenced[i] && lines[i].starts_with("- **"));
-    match first {
-        Some(i) => lines.insert(i, line),
+    let unreleased = (0..lines.len()).find(|&i| {
+        !d.fenced[i]
+            && lines[i]
+                .strip_prefix("## ")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("unreleased"))
+    });
+    if let Some(h) = unreleased {
+        // Directly under the heading; after the blank line the file puts there.
+        let mut at = h + 1;
+        let blank_after = at < lines.len() && is_blank(&lines[at]) && at + 1 < lines.len();
+        if blank_after {
+            at += 1;
+        }
+        let mut ins = vec![line];
+        // An empty section: keep a blank line before what follows.
+        if at < lines.len() && (lines[at].starts_with("# ") || lines[at].starts_with("## ")) && !d.fenced[at] {
+            ins.push(String::new());
+        }
+        lines.splice(at..at, ins);
+        return d.join(&lines);
+    }
+
+    let heading = (0..lines.len()).find(|&i| !d.fenced[i] && lines[i].starts_with("## "));
+    let entry = || (0..lines.len()).find(|&i| !d.fenced[i] && (lines[i].starts_with("- ") || lines[i].starts_with("* ")));
+    let block = vec!["## Unreleased".to_string(), String::new(), line];
+    match heading.or_else(entry) {
+        Some(i) => {
+            let mut ins = block;
+            ins.push(String::new());
+            lines.splice(i..i, ins);
+        }
         None => {
             let n = lines.len();
-            let at = if n > 1 && lines[n - 1].is_empty() { n - 1 } else { n };
+            let at = if lines[n - 1].is_empty() { n - 1 } else { n };
             let mut ins = Vec::new();
             if at > 0 && !is_blank(&lines[at - 1]) {
                 ins.push(String::new());
-            } else if at > 0 {
-                // Already ends with a blank line: keep exactly one.
             }
-            ins.push(line);
+            ins.extend(block);
             lines.splice(at..at, ins);
         }
     }
@@ -837,7 +864,7 @@ mod tests {
         assert_eq!(rm.replace("\r\n", "\n"), remove_item(DUET, "Q8").unwrap());
         let log = DUET_LOG.replace('\n', "\r\n");
         let out = add_changelog_line(&log, "- **Z1** `bug` x");
-        assert!(out.contains("- **Z1** `bug` x\r\n- **Q9**"));
+        assert!(out.contains("## Unreleased\r\n\r\n- **Z1** `bug` x\r\n\r\n## From 2026-12-01\r\n"));
         assert!(!out.replace("\r\n", "").contains('\n'));
         let h = set_header_field("---\r\nnext: a\r\n---\r\nbody\r\n", "next", "b");
         assert_eq!(h, "---\r\nnext: b\r\n---\r\nbody\r\n");
@@ -853,23 +880,71 @@ mod tests {
     }
 
     #[test]
-    fn changelog_first_entry_skips_fenced_block() {
+    fn changelog_fixture_gets_unreleased_above_first_heading() {
         let out = add_changelog_line(DUET_LOG, "- **Z1** `bug` Fixed. abc1234");
-        let want_at = lines(DUET_LOG).iter().position(|l| l.starts_with("- **Q9**")).unwrap();
+        let at = lines(DUET_LOG).iter().position(|l| *l == "## From 2026-12-01").unwrap();
         let l = lines(&out);
-        assert_eq!(l[want_at], "- **Z1** `bug` Fixed. abc1234");
-        assert!(l[want_at + 1].starts_with("- **Q9**"));
-        assert_eq!(l.len(), lines(DUET_LOG).len() + 1);
-        // The fenced H2 example is untouched.
+        assert_eq!(&l[at..at + 4], ["## Unreleased", "", "- **Z1** `bug` Fixed. abc1234", ""]);
+        assert_eq!(l[at + 4], "## From 2026-12-01");
+        assert_eq!(l.len(), lines(DUET_LOG).len() + 4);
+        // The fenced examples are untouched.
         assert!(out.contains("```\n- **H2**"));
+        // Adding again goes first under the heading just made.
+        let twice = add_changelog_line(&out, "- **Z2** `bug` y");
+        assert_eq!(lines(&twice)[at + 2], "- **Z2** `bug` y");
+        assert_eq!(lines(&twice)[at + 3], "- **Z1** `bug` Fixed. abc1234");
     }
 
     #[test]
-    fn changelog_without_entries_appends() {
-        assert_eq!(add_changelog_line("# Changelog\n", "- **A1** x"), "# Changelog\n\n- **A1** x\n");
-        assert_eq!(add_changelog_line("# Changelog", "- **A1** x"), "# Changelog\n\n- **A1** x");
-        assert_eq!(add_changelog_line("# Changelog\n\n", "- **A1** x"), "# Changelog\n\n- **A1** x\n");
-        assert_eq!(add_changelog_line("```\n- **A**\n```\n", "- **B** y"), "```\n- **A**\n```\n\n- **B** y\n");
+    fn changelog_with_unreleased_adds_first_entry() {
+        let src = "# Changelog\n\n## Unreleased\n\n- **A1** a\n\n## 1.0\n\n- **A0** z\n";
+        assert_eq!(
+            add_changelog_line(src, "- **B1** b"),
+            "# Changelog\n\n## Unreleased\n\n- **B1** b\n- **A1** a\n\n## 1.0\n\n- **A0** z\n"
+        );
+        let tight = "## Unreleased\n- **A1** a\n## 1.0\n";
+        assert_eq!(add_changelog_line(tight, "- **B1** b"), "## Unreleased\n- **B1** b\n- **A1** a\n## 1.0\n");
+        let empty = "## Unreleased\n\n## 1.0\n- **A0** z\n";
+        assert_eq!(add_changelog_line(empty, "- **B1** b"), "## Unreleased\n\n- **B1** b\n\n## 1.0\n- **A0** z\n");
+        // A heading inside a fence does not count.
+        let fenced = "```\n## Unreleased\n```\n## 1.0\n- **A0** z\n";
+        assert_eq!(
+            add_changelog_line(fenced, "- **B1** b"),
+            "```\n## Unreleased\n```\n## Unreleased\n\n- **B1** b\n\n## 1.0\n- **A0** z\n"
+        );
+    }
+
+    #[test]
+    fn changelog_with_only_version_or_date_headings() {
+        let src = "# Changelog\n\n## 1.1 (2026-12-01)\n\n- **A1** a\n\n## 1.0\n\n- **A0** z\n";
+        assert_eq!(
+            add_changelog_line(src, "- **B1** b"),
+            "# Changelog\n\n## Unreleased\n\n- **B1** b\n\n## 1.1 (2026-12-01)\n\n- **A1** a\n\n## 1.0\n\n- **A0** z\n"
+        );
+    }
+
+    #[test]
+    fn changelog_with_entries_and_no_headings() {
+        assert_eq!(
+            add_changelog_line("# Changelog\n\n- **A1** a\n- **A0** z\n", "- **B1** b"),
+            "# Changelog\n\n## Unreleased\n\n- **B1** b\n\n- **A1** a\n- **A0** z\n"
+        );
+        assert_eq!(
+            add_changelog_line("- **A1** a", "- **B1** b"),
+            "## Unreleased\n\n- **B1** b\n\n- **A1** a"
+        );
+    }
+
+    #[test]
+    fn changelog_empty_or_title_only() {
+        assert_eq!(add_changelog_line("", "- **A1** x"), "## Unreleased\n\n- **A1** x\n");
+        assert_eq!(add_changelog_line("# Changelog\n", "- **A1** x"), "# Changelog\n\n## Unreleased\n\n- **A1** x\n");
+        assert_eq!(add_changelog_line("# Changelog", "- **A1** x"), "# Changelog\n\n## Unreleased\n\n- **A1** x");
+        assert_eq!(add_changelog_line("# Changelog\n\n", "- **A1** x"), "# Changelog\n\n## Unreleased\n\n- **A1** x\n");
+        assert_eq!(
+            add_changelog_line("```\n- **A**\n```\n", "- **B** y"),
+            "```\n- **A**\n```\n\n## Unreleased\n\n- **B** y\n"
+        );
     }
 
     #[test]
