@@ -623,6 +623,172 @@ pub fn without_build(version: &str) -> String {
     }
 }
 
+// --------------------------------------------------------------- milestones
+
+/// A milestone line in `## Milestones`: `- [ ] **L1 Name.** text`. Returns its
+/// ID (the first word, up to a `.`, `:` or `*`), line and span.
+fn milestones(d: &Doc) -> Vec<(String, usize, usize)> {
+    let Some(s) = d.section_of(5) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut i = s.start + 1;
+    while i < s.end {
+        let l = d.lines[i];
+        let mut span = 1;
+        if !d.fenced[i] && matches!(l.chars().next(), Some('-' | '*' | '+')) && l[1..].starts_with(' ') {
+            let mut rest = l[2..].trim_start();
+            for cb in ["[ ] ", "[x] ", "[X] "] {
+                if let Some(r) = rest.strip_prefix(cb) {
+                    rest = r;
+                    break;
+                }
+            }
+            let rest = rest.trim_start_matches('*');
+            let word: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            if is_id(&word) {
+                while i + span < s.end && !d.fenced[i + span] && continues(d.lines[i + span]) {
+                    span += 1;
+                }
+                out.push((word, i, span));
+            }
+        }
+        i += span;
+    }
+    out
+}
+
+/// The milestone an item belongs to: it sits under a `### ` group heading (in
+/// Open items, In progress or Needs input) that starts with a milestone ID.
+fn milestone_of(d: &Doc, line: usize, sec: &Section) -> Option<String> {
+    let ids = milestones(d);
+    let mut found = None;
+    for i in sec.start + 1..line {
+        if d.fenced[i] {
+            continue;
+        }
+        if let Some(h) = d.lines[i].strip_prefix("### ") {
+            let word: String = h.trim().chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            found = ids.iter().find(|(m, _, _)| *m == word).map(|(m, _, _)| m.clone());
+        }
+    }
+    found
+}
+
+/// The milestone this backlog finishes when item `id` is done: the item is in
+/// a milestone's group and no other item of that group is left. `None` when
+/// the item is in no milestone group, or its group still has items.
+pub fn finished_milestone(src: &str, id: &str) -> Option<String> {
+    let d = Doc::new(src);
+    let (sec, entry) = d.live_items().into_iter().find(|(_, e)| e.parsed.id.as_deref().is_some_and(|x| same_id(x, id)))?;
+    let m = milestone_of(&d, entry.line, sec)?;
+    for (s, e) in d.live_items() {
+        if e.line != entry.line && e.parsed.id.is_some() && milestone_of(&d, e.line, s).as_deref() == Some(m.as_str()) {
+            return None;
+        }
+    }
+    Some(m)
+}
+
+/// Remove a milestone line (and its continuation lines) from `## Milestones`.
+pub fn remove_milestone(src: &str, milestone: &str) -> String {
+    let d = Doc::new(src);
+    match milestones(&d).into_iter().find(|(m, _, _)| m == milestone) {
+        Some((_, at, span)) => d.join(&remove_lines(&d.owned(), at, span)),
+        None => src.to_string(),
+    }
+}
+
+/// The version after a milestone: the minor part plus one ("0.1" is "0.2",
+/// "1.9" is "1.10"). Anything that is not `MAJOR.MINOR` is `None`.
+pub fn next_minor(version: &str) -> Option<String> {
+    let (major, minor) = version.trim().split_once('.')?;
+    let (major, minor): (u32, u32) = (major.parse().ok()?, minor.parse().ok()?);
+    Some(format!("{}.{}", major, minor + 1))
+}
+
+/// Close the changelog's `## Unreleased` as `## <version> (<date>)` and put a
+/// new, empty `## Unreleased` above it. No `## Unreleased` heading: unchanged.
+pub fn release_changelog(src: &str, version: &str, date: &str) -> String {
+    let d = Doc::new(src);
+    let mut lines = d.owned();
+    let Some(h) = (0..lines.len()).find(|&i| {
+        !d.fenced[i] && lines[i].strip_prefix("## ").is_some_and(|t| t.trim().eq_ignore_ascii_case("unreleased"))
+    }) else {
+        return src.to_string();
+    };
+    lines[h] = format!("## {} ({})", version, date);
+    lines.splice(h..h, ["## Unreleased".to_string(), String::new()]);
+    d.join(&lines)
+}
+
+/// Set the version in a manifest's text: `package.json` and `package-lock.json`
+/// (`"version": "x"`, and the root package in a lock), `Cargo.toml` (`[package]`),
+/// `Cargo.lock` (the package named `crate_name`). Other files are unchanged.
+pub fn set_manifest_version(file_name: &str, src: &str, version: &str, crate_name: &str) -> String {
+    let d = Doc::new(src);
+    let mut lines = d.owned();
+    let quoted = |l: &str, key: &str| -> Option<(String, String)> {
+        let t = l.trim_start();
+        let rest = t.strip_prefix(key)?.trim_start().strip_prefix(|c: char| c == ':' || c == '=')?.trim_start();
+        let rest = rest.strip_prefix('"')?;
+        let end = rest.find('"')?;
+        let indent = &l[..l.len() - t.len()];
+        let tail = &rest[end + 1..];
+        let looks_like_version = rest[..end].chars().all(|c| c.is_ascii_digit() || c == '.') && rest[..end].contains('.');
+        looks_like_version.then(|| (indent.to_string(), tail.to_string()))
+    };
+    match file_name {
+        "package.json" | "package-lock.json" => {
+            let mut done_root = false;
+            let mut in_root_pkg = false;
+            let mut first = true;
+            for i in 0..lines.len() {
+                let t = lines[i].trim_start();
+                if t.starts_with("\"\": {") {
+                    in_root_pkg = true;
+                }
+                if let Some((indent, tail)) = quoted(&lines[i], "\"version\"") {
+                    if first || (in_root_pkg && !done_root) {
+                        lines[i] = format!("{indent}\"version\": \"{version}\"{tail}");
+                        if !first {
+                            done_root = true;
+                        }
+                        first = false;
+                        if file_name == "package.json" {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        "Cargo.toml" => {
+            let mut in_package = false;
+            for i in 0..lines.len() {
+                let t = lines[i].trim();
+                if t.starts_with('[') {
+                    in_package = t == "[package]";
+                } else if in_package {
+                    if let Some((indent, tail)) = quoted(&lines[i], "version") {
+                        lines[i] = format!("{indent}version = \"{version}\"{tail}");
+                        break;
+                    }
+                }
+            }
+        }
+        "Cargo.lock" => {
+            for i in 0..lines.len().saturating_sub(1) {
+                if lines[i].trim_end() == format!("name = \"{crate_name}\"") {
+                    if let Some((indent, tail)) = quoted(&lines[i + 1], "version") {
+                        lines[i + 1] = format!("{indent}version = \"{version}\"{tail}");
+                        break;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    d.join(&lines)
+}
+
 // -------------------------------------------------------------------- tests
 
 #[cfg(test)]
@@ -983,6 +1149,60 @@ mod tests {
         let src = "## Open items\n- [ ] **A1** a\n- [ ] **A2** b";
         assert_eq!(remove_item(src, "A2").unwrap(), "## Open items\n- [ ] **A1** a");
         assert_eq!(remove_item(src, "A1").unwrap(), "## Open items\n- [ ] **A2** b");
+    }
+
+    #[test]
+    fn milestone_finishes_with_its_last_item() {
+        let src = "## Open items\n\n### L1 Tokens\n- [ ] **A1** a\n- [ ] **A2** b\n\n### Other\n- [ ] **B1** c\n\n## Needs input\n\n## Milestones\n\n- [ ] **L1 Tokens.** big\n  more\n- [ ] **L2 Components.** next\n";
+        assert_eq!(finished_milestone(src, "A1"), None, "A2 is left");
+        let left = remove_item(src, "A2").unwrap();
+        assert_eq!(finished_milestone(&left, "A1").as_deref(), Some("L1"));
+        assert_eq!(finished_milestone(src, "B1"), None, "no milestone group");
+        let out = remove_milestone(&left, "L1");
+        assert!(out.ends_with("## Milestones\n\n- [ ] **L2 Components.** next\n"), "{out}");
+        assert_eq!(remove_milestone(&left, "L9"), left);
+    }
+
+    #[test]
+    fn minor_version_steps() {
+        assert_eq!(next_minor("0.1").as_deref(), Some("0.2"));
+        assert_eq!(next_minor("1.9").as_deref(), Some("1.10"));
+        assert_eq!(next_minor("1"), None);
+        assert_eq!(next_minor(""), None);
+    }
+
+    #[test]
+    fn changelog_release_renames_unreleased() {
+        let src = "# Changelog\n\n## Unreleased\n\n- **A1** a\n\n## 0.1 (2026-12-01)\n\n- **A0** z\n";
+        assert_eq!(
+            release_changelog(src, "0.2", "2026-12-06"),
+            "# Changelog\n\n## Unreleased\n\n## 0.2 (2026-12-06)\n\n- **A1** a\n\n## 0.1 (2026-12-01)\n\n- **A0** z\n"
+        );
+        assert_eq!(release_changelog("# Changelog\n", "0.2", "d"), "# Changelog\n");
+    }
+
+    #[test]
+    fn manifests_get_the_version() {
+        let pkg = "{\n  \"name\": \"x\",\n  \"version\": \"0.1.0\",\n  \"deps\": { \"version\": \"1.0.0\" }\n}\n";
+        assert_eq!(
+            set_manifest_version("package.json", pkg, "0.2.0", "x"),
+            "{\n  \"name\": \"x\",\n  \"version\": \"0.2.0\",\n  \"deps\": { \"version\": \"1.0.0\" }\n}\n"
+        );
+        let lock = "{\n  \"version\": \"0.1.0\",\n  \"packages\": {\n    \"\": {\n      \"version\": \"0.1.0\"\n    },\n    \"node_modules/a\": {\n      \"version\": \"3.0.0\"\n    }\n  }\n}\n";
+        let out = set_manifest_version("package-lock.json", lock, "0.2.0", "x");
+        assert_eq!(out.matches("0.2.0").count(), 2);
+        assert!(out.contains("\"3.0.0\""));
+        let cargo = "[package]\nname = \"x\"\nversion = \"0.1.0\"\n\n[dependencies]\na = { version = \"1.0\" }\n";
+        assert_eq!(
+            set_manifest_version("Cargo.toml", cargo, "0.2.0", "x"),
+            "[package]\nname = \"x\"\nversion = \"0.2.0\"\n\n[dependencies]\na = { version = \"1.0\" }\n"
+        );
+        let cl = "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\n";
+        assert_eq!(
+            set_manifest_version("Cargo.lock", cl, "0.2.0", "x"),
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"x\"\nversion = \"0.2.0\"\n"
+        );
+        assert_eq!(set_manifest_version("README.md", "version \"0.1.0\"", "0.2.0", "x"), "version \"0.1.0\"");
     }
 
     #[test]

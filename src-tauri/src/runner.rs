@@ -842,6 +842,45 @@ fn clean_build(concept: &str) -> String {
     }
 }
 
+/// Set `MAJOR.MINOR.0` in the manifests a project has (npm and Cargo, at the root and in `src-tauri/`).
+fn bump_manifests(dir: &Path, version: &str) {
+    for sub in ["", "src-tauri"] {
+        let base = dir.join(sub);
+        let crate_name = fs::read_to_string(base.join("Cargo.toml")).ok().and_then(|t| {
+            let mut in_package = false;
+            for l in t.lines() {
+                let l = l.trim();
+                if l.starts_with('[') {
+                    in_package = l == "[package]";
+                } else if in_package {
+                    if let Some(n) = l.strip_prefix("name").and_then(|r| r.trim_start().strip_prefix('=')) {
+                        return Some(n.trim().trim_matches('"').to_string());
+                    }
+                }
+            }
+            None
+        });
+        for name in ["package.json", "package-lock.json", "Cargo.toml", "Cargo.lock"] {
+            let path = base.join(name);
+            if let Ok(src) = fs::read_to_string(&path) {
+                let out = bookkeeping::set_manifest_version(name, &src, version, crate_name.as_deref().unwrap_or(""));
+                if out != src {
+                    let _ = fs::write(&path, out);
+                }
+            }
+        }
+    }
+}
+
+/// Tag the commit that raised the version `v<version>` and push the tag. Best effort.
+fn tag_release(project: &Path, version: &str, commit: &str) {
+    let tag = format!("v{version}");
+    if git(project, &["tag", "--force", &tag, commit]).is_ok() && has_origin(project) {
+        let r = format!("refs/tags/{tag}");
+        let _ = with_repo_lock(project, || git(project, &["push", "--quiet", "--force", "origin", &r]));
+    }
+}
+
 /// Commit an edit to backlog.md straight onto `main` (via `_ops`) and push.
 pub fn backlog_commit(project: &Path, message: &str, edit: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
     let _ = sync_from_origin(project);
@@ -1162,21 +1201,43 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         let short = git(&p.worktree, &["rev-parse", "--short", "HEAD"])?;
         let backlog_path = p.worktree.join("backlog.md");
         let backlog = fs::read_to_string(&backlog_path).map_err(|e| e.to_string())?;
+        // The last item of a milestone raises the version by 0.1 (this item's own commit already landed in the tree).
+        let milestone = bookkeeping::finished_milestone(&backlog, id);
         let backlog = bookkeeping::remove_item(&backlog, id)?;
+        let backlog = match &milestone {
+            Some(m) => bookkeeping::remove_milestone(&backlog, m),
+            None => backlog,
+        };
         fs::write(&backlog_path, &backlog).map_err(|e| e.to_string())?;
+        let concept_path = p.worktree.join("concept.md");
+        let concept = fs::read_to_string(&concept_path).ok();
+        let release = milestone.as_ref().and_then(|_| {
+            let v = bookkeeping::header_field(concept.as_deref()?, "version")?;
+            bookkeeping::next_minor(&bookkeeping::without_build(&v))
+        });
         let changelog_path = p.worktree.join("changelog.md");
         if let Ok(log) = fs::read_to_string(&changelog_path) {
             let ty = item.item_type.as_deref().map(|t| format!(" `{t}`")).unwrap_or_default();
             // The item's title and the work commit; the summary goes in the commit message.
             let line = format!("- **{}**{ty} {} {short}", item.id, sentence(&item.text));
-            fs::write(&changelog_path, bookkeeping::add_changelog_line(&log, &line)).map_err(|e| e.to_string())?;
+            let mut log = bookkeeping::add_changelog_line(&log, &line);
+            if let Some(v) = &release {
+                log = bookkeeping::release_changelog(&log, v, &today());
+            }
+            fs::write(&changelog_path, log).map_err(|e| e.to_string())?;
         }
-        let concept_path = p.worktree.join("concept.md");
-        if let Ok(c) = fs::read_to_string(&concept_path) {
+        if let Some(c) = concept {
             let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&backlog).to_string());
             let c = bookkeeping::set_header_field(&c, "updated", &today());
             let c = clean_build(&c);
+            let c = match &release {
+                Some(v) => bookkeeping::set_header_field(&c, "version", v),
+                None => c,
+            };
             fs::write(&concept_path, c).map_err(|e| e.to_string())?;
+        }
+        if let Some(v) = &release {
+            bump_manifests(&p.worktree, &format!("{v}.0"));
         }
         git(&p.worktree, &["add", "-A"])?;
         let message = format!("{id}: changelog and backlog (Baton)\n\nBaton-Item: {id}\nBaton-Run: {run_id}");
@@ -1225,6 +1286,9 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         match published {
             Ok(()) => {
                 say(r, rec, "push", "");
+                if let Some(v) = &release {
+                    tag_release(project, v, &commit);
+                }
                 let (pushed, push_error) = match push(project) {
                     Ok(pushed) => (pushed, None),
                     Err(e) => (false, Some(e)),
