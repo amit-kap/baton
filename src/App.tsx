@@ -6,6 +6,7 @@ import { Toaster } from "@amit-kap/glaze/components/toast";
 import { Spinner } from "@amit-kap/glaze/components/spinner";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@amit-kap/glaze/components/resizable";
 import { Board } from "./components/Board";
+import { StatsView } from "./components/StatsView";
 import { ProjectList } from "./components/ProjectList";
 import { runStatus } from "./components/RunStatus";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -39,6 +40,8 @@ export default function App() {
   const [dir, setDir] = useState<string | null>(null);
   const [initialLayout] = useState(savedLayout);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // What the main area shows: a project's board or Stats, or the all-projects Stats. Not saved.
+  const [view, setView] = useState<"board" | "stats" | "all">("board");
   const [actions, setActions] = useState<HTMLDivElement | null>(null);
 
   const loadProjects = useCallback(async () => {
@@ -70,6 +73,7 @@ export default function App() {
   const choose = (path: string) => {
     localStorage.setItem(STORAGE_KEY, path);
     setDir(path);
+    setView("board");
   };
 
   const list = projects ?? NO_PROJECTS;
@@ -115,7 +119,7 @@ export default function App() {
             {hasSidebar && (
               <>
                 <ResizablePanel id="sidebar" defaultSize="264px" minSize="216px" maxSize="480px">
-                  <ProjectList projects={list} selected={dir} onSelect={choose} states={states} stats={stats} onChanged={loadProjects} />
+                  <ProjectList projects={list} selected={view === "all" ? null : dir} onSelect={choose} statsOpen={view === "all"} onAllStats={() => setView("all")} states={states} stats={stats} onChanged={loadProjects} />
                 </ResizablePanel>
                 <ResizableHandle />
               </>
@@ -123,13 +127,15 @@ export default function App() {
             <ResizablePanel id="board" minSize="480px">
               <main className="flex h-full min-w-0 flex-col">
                 <TopBar
-                  project={current}
-                  branch={board.branch}
+                  project={view === "all" ? undefined : current}
+                  branch={view === "all" ? null : board.branch}
                   state={runState}
                   setting={projectModel}
                   onSetting={saveProjectModel}
                   actionsRef={setActions}
                   inset={!hasSidebar}
+                  view={view === "all" ? null : view}
+                  onView={setView}
                 />
                 {error || board.error ? (
                   <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-4 p-4 text-center">
@@ -148,6 +154,10 @@ export default function App() {
                       Add a project
                     </Button>
                   </div>
+                ) : view === "all" ? (
+                  <StatsView dir={null} />
+                ) : view === "stats" && dir ? (
+                  <StatsView dir={dir} />
                 ) : board.loading || !projects ? (
                   <div className="flex flex-1 items-center justify-center">
                     <Spinner />
@@ -175,9 +185,9 @@ export default function App() {
         <StatusBar
           usage={snap?.usage ?? null}
           config={snap?.config ?? null}
-          status={dir ? runStatus(runState) : null}
+          status={dir && view !== "all" ? runStatus(runState) : null}
           ratings={ratings}
-          pending={dir ? pending : null}
+          pending={dir && view !== "all" ? pending : null}
           onRate={setRating}
           onSettings={() => setSettingsOpen(true)}
         />

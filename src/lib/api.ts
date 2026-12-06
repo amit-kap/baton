@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { CardSettings } from "./backlog";
 import type { PendingRating, RatingInput, Ratings } from "./ratings";
+import type { Stats, StatsRange } from "./stats";
 
 export interface Project {
   name: string;
@@ -177,3 +178,8 @@ export const getRatings = (dir: string) => invoke<Ratings>("get_ratings", { dir 
 export const setRatingApi = (dir: string, key: string, rating: RatingInput | null) => invoke<void>("set_rating", { dir, key, rating });
 /** The finished run to ask about next, if any. */
 export const pendingRating = (dir: string) => invoke<PendingRating | null>("pending_rating", { dir });
+
+// ---------- stats ----------
+
+/** The numbers behind the Stats view: one project's (`dir`) or all projects' (`null`) over a range. */
+export const stats = (dir: string | null, range: StatsRange) => invoke<Stats>("stats", { dir, range });

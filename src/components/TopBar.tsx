@@ -1,4 +1,5 @@
 import { GitBranch } from "lucide-react";
+import { SegmentedControl } from "@amit-kap/glaze/components/segmented-control";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
 import { runnerSetMaxItems, type Project, type ProjectState } from "../lib/api";
 import { EFFORTS, MODELS, type Effort, type Model } from "../lib/backlog";
@@ -18,16 +19,19 @@ interface Props {
   actionsRef: (el: HTMLDivElement | null) => void;
   /** No sidebar to its left: leave room for the window's buttons. */
   inset?: boolean;
+  /** Board or Stats for the project; null while the all-projects Stats view shows. */
+  view: "board" | "stats" | null;
+  onView: (view: "board" | "stats") => void;
 }
 
 const ITEMS = ["1", "2", "3"] as const;
 
 /**
- * The bar over the board. Left: which project, its version and branch.
+ * The bar over the board. Left: which project, its version and branch, then the Board | Stats switch.
  * Right: how it runs (model, effort, items at once) and Start, Pause, Stop.
  * What the runner says is in the status bar, not here.
  */
-export function TopBar({ project, branch, state, setting, onSetting, actionsRef, inset }: Props) {
+export function TopBar({ project, branch, state, setting, onSetting, actionsRef, inset, view, onView }: Props) {
   const off = branch !== null && branch !== "main";
   return (
     <header data-tauri-drag-region className={`@container flex h-12 shrink-0 items-center gap-3 border-b border-border pr-4 ${inset ? "pl-24" : "pl-4"}`}>
@@ -51,6 +55,22 @@ export function TopBar({ project, branch, state, setting, onSetting, actionsRef,
             {off ? `This board shows ${branch}. Baton runs items from main, so an edit made here while paused runs after ${branch} is merged.` : "The checked-out branch"}
           </TooltipContent>
         </Tooltip>
+      )}
+      {view === null && (
+        <h1 className="pointer-events-none shrink-0 text-base font-semibold">All projects</h1>
+      )}
+      {project && view && (
+        <SegmentedControl
+          label="View"
+          className="shrink-0"
+          size="sm"
+          value={view}
+          onValueChange={onView}
+          options={[
+            { value: "board", label: "Board" },
+            { value: "stats", label: "Stats" },
+          ]}
+        />
       )}
       {project && (
         <div className="ml-auto flex shrink-0 items-center gap-2">

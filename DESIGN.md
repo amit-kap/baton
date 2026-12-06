@@ -109,7 +109,7 @@ All spacing is a multiple of the base step. The one exception is half a step bet
 
 The window is a sidebar on the left, then a top bar over the board, with a full-width status bar along the bottom.
 
-The top bar reads left to right as information, then controls. Left: the project name, its version and its branch. Right: the project's run settings (model, effort, items at once) and Start, Pause and Stop now. Nothing else goes there. Each run setting is a dropdown whose menu names the choice above its options.
+The top bar reads left to right as information, then controls. Left: the project name, its version, its branch and the `Board | Stats` switch. Right: the project's run settings (model, effort, items at once) and Start, Pause and Stop now. Nothing else goes there. Each run setting is a dropdown whose menu names the choice above its options.
 
 The top bar and the sidebar's toolbar are one 48 px row; the window's traffic lights are centred on it (`trafficLightPosition` in `tauri.conf.json`).
 
@@ -154,6 +154,8 @@ A Done card adds one thing: its rating, at the start of the footer row. It is ne
 After a run lands, the status bar asks once, on its right side, `Rate D7?` with the five values and Skip. If the item says it fixes an earlier one, it then asks `D9 fixes D7. Lower D7?` with 1, 2 and Keep. Both are neutral and never asked again.
 
 The item dialog is one column. The header has the status pill, the ID, the run order, the dates and Close. Then the title at heading size and the text, both edited in place with no box around them. Then one row of properties (type, group, model, effort), each a quiet select beside its name. Actions sit in the footer; a read-only item has no footer. The only boxed field is the answer to a question.
+
+Stats is a second view of a project, switched from the top bar, and a third for all projects, opened from the chart button in the sidebar toolbar (no project is selected while it shows). It is one scrolling column, 960 px at most, in sections like Settings, under one range control (7 days, 30 days, 90 days, All). The headline row comes first and its first, largest tile is Needs input per 10 items, the main metric; then its weekly trend, the Needs input panel, the model table and time by phase. All data is neutral: lines, bars and numbers use foreground and muted tokens, with 4 px rounded bar ends. The only hue is the word "waiting", in amber. Missing values are an en dash; a section with no data says "No runs yet" in one quiet line.
 
 Usage is a thin neutral bar with a tick at the hold level, the percentage, and the reset time.
 

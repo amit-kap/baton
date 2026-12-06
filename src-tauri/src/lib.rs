@@ -6,6 +6,7 @@ mod bookkeeping;
 mod created;
 mod ratings;
 mod ship;
+mod stats;
 pub mod asks;
 pub mod manager;
 pub mod runner;
@@ -457,6 +458,17 @@ fn set_rating(m: State<Arc<Manager>>, dir: String, key: String, rating: Option<r
     m.set_rating(&dir, &key, rating)
 }
 
+/// The numbers behind the Stats view. `dir` is a project path, or null for all projects;
+/// `range` is `7d`, `30d`, `90d` or `all`.
+#[tauri::command]
+async fn stats(m: State<'_, Arc<Manager>>, dir: Option<String>, range: String) -> Result<stats::Stats, String> {
+    let now = runlog::now();
+    let since = stats::since_for(&range, now)?;
+    let home = m.home().to_path_buf();
+    let project = dir.and_then(|d| Path::new(&d).file_name().map(|n| n.to_string_lossy().to_string()));
+    tauri::async_runtime::spawn_blocking(move || stats::stats(&home, project.as_deref(), since, now)).await.map_err(|e| e.to_string())
+}
+
 /// The finished run Baton should ask about next, if any.
 #[tauri::command]
 fn pending_rating(m: State<Arc<Manager>>, dir: String) -> Option<ratings::PendingRating> {
@@ -601,6 +613,7 @@ pub fn run() {
             get_ratings,
             set_rating,
             pending_rating,
+            stats,
             card_created,
             record_created,
             set_card_model,

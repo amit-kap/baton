@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Ellipsis, FolderSearch, GitBranch, ListFilter, Pause, Play, Plus, Search, Trash2, X } from "lucide-react";
+import { ChartLine, Ellipsis, FolderSearch, GitBranch, ListFilter, Pause, Play, Plus, Search, Trash2, X } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import {
   DropdownMenu,
@@ -57,6 +57,9 @@ interface Props {
   projects: Project[];
   selected: string | null;
   onSelect: (path: string) => void;
+  /** Whether the all-projects Stats view is showing (then no project is selected). */
+  statsOpen: boolean;
+  onAllStats: () => void;
   states: Record<string, ProjectState>;
   stats: Record<string, ProjectStats>;
   /** Called after a project was added, removed or restored, so the caller reloads the list. */
@@ -182,7 +185,7 @@ function Row({
   );
 }
 
-export function ProjectList({ projects, selected, onSelect, states, stats, onChanged }: Props) {
+export function ProjectList({ projects, selected, onSelect, statsOpen, onAllStats, states, stats, onChanged }: Props) {
   const [sort, setSort] = useState<SortKey>(savedSort);
   const [show, setShow] = useState<GroupKey[]>(savedGroups);
   const [query, setQuery] = useState("");
@@ -258,6 +261,12 @@ export function ProjectList({ projects, selected, onSelect, states, stats, onCha
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
+        <Tooltip>
+          <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Stats for all projects" aria-pressed={statsOpen} onClick={onAllStats} />}>
+            <ChartLine />
+          </TooltipTrigger>
+          <TooltipContent>Stats for all projects</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Add project" onClick={() => void add()} />}>
             <Plus />

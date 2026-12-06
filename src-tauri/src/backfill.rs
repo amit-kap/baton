@@ -449,7 +449,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        assert!(Command::new("cp").arg("-R").arg(&real).arg(home.join("runs")).status().unwrap().success());
+        assert!(Command::new("cp").arg("-Rp").arg(&real).arg(home.join("runs")).status().unwrap().success());
         let s = backfill(&home, &projects);
         eprintln!("summary: {}", serde_json::to_string(&s).unwrap());
         for p in &projects {
@@ -489,5 +489,13 @@ mod tests {
         assert_eq!(open, ["C27"]);
         assert!(!runlog::read(&home).iter().any(|e| matches!(e, Entry::Run(r) if r.reason == "unknown")), "every run has a reason");
         assert_eq!(backfill(&home, &projects).runs + backfill(&home, &projects).asks, 0, "a second run adds nothing");
+        // The Stats view's numbers over the same real history.
+        for project in [Some("baton"), Some("duet"), None] {
+            let st = crate::stats::stats(&home, project, None, runlog::now());
+            eprintln!("stats {project:?}: done {} run {} firstTry {:?} needsPer10 {:?} median {:?} cost/item {:?} causes {} questions {} models {} phases {}",
+                st.items_done, st.items_run, st.first_try, st.needs_per10, st.median_item_secs, st.cost_per_item,
+                st.needs_by_cause.len(), st.questions.len(), st.by_model.len(), st.phases.len());
+            assert!(st.items_run > 0 && !st.questions.is_empty());
+        }
     }
 }

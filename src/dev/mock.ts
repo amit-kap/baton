@@ -10,6 +10,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import type { Config, Current, Mode, Project, ProjectState, Stamp, Usage } from "../lib/api";
 import { deleteCard, parseBacklog, parseChangelog } from "../lib/backlog";
+import type { Stats, StatsRange } from "../lib/stats";
 import { mergeRating, type PendingRating, type RatingInput, type Ratings } from "../lib/ratings";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -255,6 +256,99 @@ const created: Record<string, Record<string, number>> = {
 const updated: Record<string, Record<string, Stamp>> = {};
 const ratings: Record<string, Ratings> = {};
 
+// ---------- stats ----------
+
+const WEEK_SECS = 7 * 86400;
+const mondayOf = (t: number) => {
+  const days = Math.floor(t / 86400);
+  return (days - ((days + 3) % 7)) * 86400;
+};
+
+const QUESTIONS: [string, string, string, string, string | null, string | null, number | null][] = [
+  // project folder, item, cause, question, how, answer, wait minutes
+  ["duet", "U23", "agent_question", "Should the collapsed state also survive closing the file?", null, null, null],
+  ["duet", "U25", "verify_failed", "Verify failed twice: pnpm verify exits 1 in canvas.spec.ts. Try once more with Opus?", null, null, null],
+  ["duet", "C25", "agent_question", "Keep the lift for frames without a position, or add one?", "answered_in_app", "Add position: relative.", 42],
+  ["duet", "C27", "conflict", "The work conflicts with newer changes on main.", "edited_by_hand", "Rebased by hand.", 190],
+  ["duet", "S15", "agent_question", "Sort Home by last updated: newest first or oldest first?", "answered_in_app", "Newest first.", 18],
+  ["duet", "S18", "install_failed", "Install failed: ERR_PNPM_FETCH_404 on a private package.", "parked", null, 1500],
+  ["duet", "T4", "verify_failed", "Verify failed (exit 1): caret.spec.ts times out.", "answered_in_app", "Retry with Opus.", 65],
+  ["duet", "C28", "agent_question", "Should the line tool snap to 45 degrees by default?", "answered_in_app", "Only with Shift.", 7],
+  ["duet", "C29", "guard", "Touches package.json. Merge it by hand if that is intended.", "done_by_hand", null, 320],
+  ["duet", "S19", "agent_question", "Is the old autosave path still read by the migration?", "obsolete", null, 2880],
+  ["duet", "C24", "crash", "The run failed twice: the agent exited with code 1.", "answered_in_app", "Try again.", 12],
+  ["duet", "C23", "agent_question", "Which icon set should the marquee button use?", "removed_by_hand", null, 4300],
+  ["baton", "D4", "agent_question", "Show the rating on narrow cards too?", "answered_in_app", "Yes.", 25],
+  ["baton", "D6", "verify_failed", "Verify failed (exit 101): a Rust test panics in runlog.", "answered_in_app", "Fix the test.", 90],
+  ["monocle", "M1", "env_blocked", "Permission denied writing to the shared cache.", "edited_by_hand", "Cleared the cache.", 240],
+];
+
+/** Believable numbers, cut to `range`; one project or all of them. */
+function mockStats(dir: string | null, range: StatsRange): Stats {
+  const folder = dir?.split("/").pop() ?? null;
+  const weeksBack = { "7d": 2, "30d": 5, "90d": 12, all: 14 }[range];
+  const scale = (folder ? { duet: 1, baton: 0.45, monocle: 0.3 }[folder] ?? 0.1 : 1.8) * ({ "7d": 0.2, "30d": 0.55, "90d": 1, all: 1.25 }[range]);
+  const last = mondayOf(now());
+  const rate = [6.2, 7.5, 9.1, 5.4, 4.8, 6.0, 3.9, null, 4.4, 3.1, 3.6, 2.4, 2.9, 2.2];
+  const itemsPer = [4, 6, 11, 9, 13, 10, 18, 0, 12, 16, 14, 19, 17, 8];
+  const needsByWeek = Array.from({ length: weeksBack }, (_, i) => {
+    const k = weeksBack - 1 - i; // 0 = this week
+    const items = Math.round(itemsPer[k] * (folder ? scale / 1.1 : 1.8));
+    const value = items === 0 || rate[k] === null ? null : Math.round(rate[k]! * 10) / 10;
+    return { weekStart: last - k * WEEK_SECS, asks: value === null ? 0 : Math.round((value * items) / 10), items, value };
+  });
+  const asks = needsByWeek.reduce((n, w) => n + w.asks, 0);
+  const items = needsByWeek.reduce((n, w) => n + w.items, 0);
+  const rows = QUESTIONS.filter(([p]) => !folder || p === folder);
+  const questions = Array.from({ length: Math.min(rows.length * 2, 30) }, (_, i) => {
+    const [project, item, cause, question, how, answer, mins] = rows[i % rows.length];
+    return {
+      project,
+      item: i < rows.length ? item : `${item.slice(0, 1)}${Number(item.slice(1)) + 10 + (i % 5)}`,
+      at: now() - 3600 * (2 + i * 19),
+      cause,
+      question,
+      how: i < rows.length ? how : "answered_in_app",
+      answer: i < rows.length ? answer : "Go ahead.",
+      waitSecs: how === null && i < rows.length ? null : (mins ?? 30) * 60,
+      runDir: i % 3 === 0 ? `/mock/Baton/runs/${project}/${item.toLowerCase()}/run-${i}` : null,
+    };
+  });
+  const causeCount = (c: string) => questions.filter((q) => q.cause === c).length;
+  const needsByCause = ["agent_question", "verify_failed", "conflict", "guard", "install_failed", "crash", "env_blocked"]
+    .map((cause, i) => ({ cause, count: causeCount(cause), waitSecsMedian: causeCount(cause) ? [1800, 3600, 11400, 19200, 90000, 720, 14400][i] : null }))
+    .filter((c) => c.count > 0)
+    .sort((a, b) => b.count - a.count);
+  const done = Math.round(items * 0.82);
+  const f = (n: number) => Math.round(n * scale);
+  return {
+    itemsDone: done,
+    itemsRun: items,
+    firstTry: 0.74,
+    needsPer10: items ? Math.round((asks / items) * 100) / 10 : null,
+    needsPer10ByWeek: needsByWeek,
+    medianItemSecs: 7800,
+    costPerItem: 0.42,
+    needsByCause,
+    waitingNow: questions.filter((q) => q.how === null).length,
+    waitSecsTotal: questions.reduce((n, q) => n + (q.waitSecs ?? 0), 0),
+    questions,
+    byModel: [
+      { model: "sonnet", effort: "medium", runs: f(58), firstTry: 0.79, needsPer10: 3.1, avgRating: 4.2, failedRatingShare: 0.08, costUsd: f(18.4) },
+      { model: "opus", effort: "high", runs: f(24), firstTry: 0.88, needsPer10: 2.2, avgRating: 4.6, failedRatingShare: 0.04, costUsd: f(41.7) },
+      { model: "haiku", effort: "low", runs: f(17), firstTry: 0.52, needsPer10: 7.4, avgRating: 3.1, failedRatingShare: 0.31, costUsd: f(1.9) },
+    ],
+    phases: [
+      { phase: "agent", ms: f(31_000_000) },
+      { phase: "verify", ms: f(7_400_000) },
+      { phase: "install", ms: f(3_100_000) },
+      { phase: "rebase", ms: f(900_000) },
+      { phase: "push", ms: f(420_000) },
+      { phase: "bookkeeping", ms: f(190_000) },
+    ],
+  };
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Args = Record<string, any>;
@@ -366,6 +460,7 @@ const commands: Record<string, (a: Args) => unknown> = {
     const fixes = old && (ratings[dir]?.[old]?.score ?? 0) >= 3 && !mine?.fixOffered?.includes(old) ? [old] : [];
     return !mine || fixes.length ? { item: first.id, fixes } : null;
   },
+  stats: ({ dir, range }) => mockStats(dir as string | null, range as StatsRange),
   card_updated: ({ dir }) => updated[dir] ?? {},
   record_updated: ({ dir, entries, drop }) => {
     const u = { ...(updated[dir] ?? {}), ...entries };
