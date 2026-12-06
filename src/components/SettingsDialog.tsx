@@ -11,6 +11,7 @@ import { hiddenProjects, projectsRoot, rebuildHistory, restoreProject, revealPat
 import { errorToast } from "../lib/notify";
 
 declare const __BUILD__: string;
+declare const __VERSION__: string;
 
 interface Props {
   open: boolean;
@@ -162,7 +163,7 @@ export function SettingsDialog({ open, onOpenChange, config, onProjectsChanged }
                   />
                 </Setting>
                 <Setting label="Version" about="The build number counts the commits on Baton's main branch.">
-                  <span className="font-mono text-sm text-muted-foreground">build {__BUILD__}</span>
+                  <span className="font-mono text-sm text-muted-foreground">Baton {__VERSION__} (build {__BUILD__})</span>
                 </Setting>
               </>
             )}
