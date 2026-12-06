@@ -6,6 +6,7 @@ Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-06
 - `feat` The built app carries the build number (the commit count) as `CFBundleVersion`, so About shows "0.1.0 (N)"; `scripts/build.sh`, which Baton's rebuild also uses.
+- **V2** `feat` Raise the version when a milestone ends. 9f449f9
 - **R7** `chore` Stop reading kind and phase. 46cce85
 - **R6** `feat` Never write the build number into concept.md. 11c926d
 - **R5** `feat` Changelog lines go under Unreleased. 0c800fb

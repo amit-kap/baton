@@ -9,9 +9,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **V2** `feat` Raise the version when a milestone ends
-  When the last item of a milestone in a project's backlog is done, Baton raises that project's version by 0.1 (`version:` in concept.md, and the manifest's `MAJOR.MINOR.0`), tags the repo and removes the milestone from Milestones. In `changelog.md` it renames `## Unreleased` to `## <version> (<date>)` and adds a new, empty `## Unreleased` above it. 1.0 and major steps stay Amit's call (`_process/develop.md`, Version and The changelog).
-
 ### Design pass
 Work in this order: D1 decides what the rest fixes, and D5 polishes only what is final. Skills are in `~/Personal/SharedContext/Skills/`.
 
