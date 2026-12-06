@@ -563,6 +563,7 @@ fn run_agent(
     }
 }
 
+/// `previous` is what the item's branch already holds (`earlier_work`); empty on a fresh branch.
 fn prompt_for(item: &bookkeeping::Item, verify: &str, attempt: u32, previous: &str) -> String {
     let mut p = format!(
         "Backlog item {id} (`{ty}`):\n\n{text}\n",
@@ -584,10 +585,23 @@ fn prompt_for(item: &bookkeeping::Item, verify: &str, attempt: u32, previous: &s
          6. End with the verdict: status done (summary: one short sentence for the commit message, what changed for the user, under 20 words), \
          needs_input (with one clear question for Amit, and options if useful), or failed (say why in question).\n"
     ));
-    if attempt > 1 && !previous.is_empty() {
-        p.push_str(&format!("\nThis is attempt {attempt}. The branch already holds earlier work:\n{previous}\n"));
+    if !previous.trim().is_empty() {
+        // A usage limit or Stop parks the work without counting an attempt, so attempt 1 can have some too.
+        let lead = if attempt > 1 {
+            format!("This is attempt {attempt}. The branch already holds earlier work:")
+        } else {
+            "An earlier run of this item was stopped before it finished. The branch already holds its work; check it and continue from it:".to_string()
+        };
+        p.push_str(&format!("\n{lead}\n{previous}\n"));
     }
     p
+}
+
+/// What the item's branch holds beyond `main`, as a diff stat. Parked work is
+/// always committed (`park`), so this is the committed difference, without
+/// what install wrote or what landed on `main` since the branch was cut.
+fn earlier_work(worktree: &Path) -> String {
+    git(worktree, &["diff", "--stat", "main...HEAD"]).unwrap_or_default()
 }
 
 // ---------- the safety-net guard ----------
@@ -864,8 +878,7 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
         }
     }
 
-    let previous = if r.attempt > 1 { git(&p.worktree, &["diff", "main", "--stat"]).unwrap_or_default() } else { String::new() };
-    let prompt = prompt_for(&item, &verify, r.attempt, &previous);
+    let prompt = prompt_for(&item, &verify, r.attempt, &earlier_work(&p.worktree));
     let _ = fs::write(p.run_dir.join("prompt.md"), &prompt);
     say(r, "agent", "");
     let result = run_agent(s, &p.worktree, &prompt, &p.run_dir.join("events.ndjson"), r.stop, r.usage, &mut *r.progress);

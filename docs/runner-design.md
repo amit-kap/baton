@@ -266,7 +266,7 @@ Log per run, opened from the card:
 The card shows a timeline built from `events.ndjson` (tool calls, denials, final message) and a button to open the folder. Keep the last 20 runs per project.
 
 ### Main risk
-A resumed item starts a fresh run on a half-finished branch and may redo or misread earlier work. Mitigation: the prompt for attempt 2+ includes the previous run's last message and `git diff main --stat`.
+A resumed item starts a fresh run on a half-finished branch and may redo or misread earlier work. Mitigation: whenever the branch already holds work (a failed attempt, a usage limit or Stop), the prompt says so and lists it with `git diff --stat main...HEAD`. A limit or Stop does not count as an attempt, so this does not depend on the attempt number.
 Resuming the same session with `--resume <session-id>` [H] is a later optimisation.
 
 ## 6. Card lifecycle

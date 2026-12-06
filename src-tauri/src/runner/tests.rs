@@ -224,6 +224,27 @@ fn usage_limit_requeues_instead_of_asking() {
 }
 
 #[test]
+fn a_retry_after_a_usage_limit_is_told_about_the_parked_work() {
+    // The limit ends the first run after the agent wrote a draft; Baton parks it on the branch.
+    let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1800000000}}"#;
+    let mut f = fixture(Some("test -f hello.txt"), format!("cat >/dev/null; echo draft > draft.txt; printf '%s\\n' {}; exit 1", shell_quote(line)));
+    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Interrupted { limited: true, .. }));
+    // A limit is not a failed attempt, so this is attempt 1 again: the prompt still names the draft.
+    let done = verdict_line("done", "Done.", "");
+    f.settings.agent_cmd = format!("grep 'draft.txt' >/dev/null && echo hi > hello.txt; printf '%s\\n' {}", shell_quote(&done));
+    let out = run(&f, "D1").unwrap();
+    assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
+}
+
+#[test]
+fn the_prompt_names_earlier_work_only_when_the_branch_holds_some() {
+    let item = bookkeeping::find_item(BACKLOG, "D1").unwrap();
+    assert!(!prompt_for(&item, "true", 1, "").contains("earlier"));
+    assert!(prompt_for(&item, "true", 1, " draft.txt | 1 +").contains("stopped before it finished"));
+    assert!(prompt_for(&item, "true", 2, " draft.txt | 1 +").contains("This is attempt 2"));
+}
+
+#[test]
 fn a_crash_is_retried_once_then_asks() {
     let f = fixture(Some("true"), "cat >/dev/null; exit 3".into());
     let out = run(&f, "D1").unwrap();
