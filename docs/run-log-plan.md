@@ -104,7 +104,7 @@ Done when both views show real Baton and Duet data in the app.
 1. Compute proposals from the step 6 table. Only propose when a group (project × type × model) has at least 5 runs. A group whose failure rate (checks failed, Needs input, or rated 1–2) is over 30% → propose one model up. A group on Opus with 100% success and an average rating of 4 or more → propose one model down.
 2. Show each proposal in the Stats view with its numbers, for example "Duet `bug` on Haiku: 4 of 9 failed → use Sonnet". Amit accepts or rejects each one; a rejected proposal stays hidden until 5 more runs.
 3. Accepted proposals go to `model-rules/<project>.json` and are appended to `MODEL_RULE` in the triage and Suggest-models prompts for that project.
-4. Add Fable to `MODEL_RULE` with its own row, or note that it is chosen only by hand. Ask Amit which.
+4. Fable stays hand-picked (AMIT SAYS, 2026-12-06): `MODEL_RULE` gets one sentence saying never to suggest Fable, and proposals never move a group to or from Fable.
 
 Done when an accepted proposal changes what Suggest models picks for a matching card.
 
