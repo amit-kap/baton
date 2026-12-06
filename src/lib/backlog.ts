@@ -75,15 +75,32 @@ export interface Board {
 }
 
 export interface DoneEntry {
+  /** The line number in changelog.md: unique within one read of the file. */
   key: string;
+  /** Stable across edits: the ID, else `commit:<hash>`, else `line:<hash of the text>`. */
+  ratingKey: string;
   id: string | null;
   /** A bold heading in place of an ID (`- **Journey pages** \`feat\` …`). */
   title: string | null;
   type: string | null;
   text: string;
+  /** The trailing commit hash (7–40 hex) or `#<PR>`, if the line ends with one. */
+  commit: string | null;
 }
 
 const TITLE_TYPE = /^\*\*([^*]+)\*\*\s+(?:`([^`]+)`\s+)?/;
+const LEAD_TYPE = /^`([^`]+)`\s+/;
+const TRAILING_COMMIT = /\s(#\d+|[0-9a-f]{7,40})\s*$/;
+
+/** FNV-1a, 32 bits, as hex: a short stable name for a line of text. */
+function textHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
 
 const ITEM = /^([-*+]) (?:\[([ xX])\] )?/;
 const ID_TYPE = /^\*\*([^*]+)\*\*\s+(?:`([^`]+)`\s+)?/;
@@ -586,7 +603,7 @@ export function triagePrompt(board: Board, changelogSrc: string | null, note: st
   const done = changelogSrc ? parseChangelog(changelogSrc, 8) : [];
   if (done.length) {
     parts.push("Recently done:");
-    parts.push(...done.map((d) => `  - ${d.id ?? d.title}: ${brief(d.text)}`));
+    parts.push(...done.map((d) => `  - ${d.id ?? d.title ?? d.type ?? "done"}: ${brief(d.text)}`));
   }
   parts.push(
     "letter is one capital letter for the ID, used only when the group has no IDs yet. duplicateOf is the ID of an existing item this repeats, or null.",
@@ -628,17 +645,33 @@ export function parseChangelog(src: string, limit = 20): DoneEntry[] {
   const { lines } = splitLines(src);
   const fenced = fencedLines(lines);
   const out: DoneEntry[] = [];
+  const used = new Set<string>();
+  const push = (i: number, id: string | null, title: string | null, type: string | null, text: string) => {
+    const commit = text.match(TRAILING_COMMIT)?.[1] ?? null;
+    // The newest line (first in the file) keeps a key; an older line with the
+    // same ID falls back to its commit, and one with the same commit to its text.
+    const keys = [id, commit && `commit:${commit}`, `line:${textHash(text.trim())}`].filter((k): k is string => !!k);
+    const ratingKey = keys.find((k) => !used.has(k)) ?? keys[keys.length - 1];
+    used.add(ratingKey);
+    out.push({ key: `${i}`, ratingKey, id, title, type, text, commit });
+  };
   for (let i = 0; i < lines.length && out.length < limit; i++) {
     if (fenced[i]) continue;
     const parsed = parseItem(lines[i]);
     if (!parsed) continue;
     if (parsed.id) {
-      out.push({ key: `${i}`, id: parsed.id, title: null, type: parsed.type, text: parsed.text });
+      push(i, parsed.id, null, parsed.type, parsed.text);
       continue;
     }
-    // Only top-level items with a bold heading count: other bullets are prose.
-    const t = lines[i].startsWith(" ") ? null : parsed.text.match(TITLE_TYPE);
-    if (t) out.push({ key: `${i}`, id: null, title: t[1], type: t[2] ?? null, text: parsed.text.slice(t[0].length) });
+    // Nested bullets are notes on the line above, not entries.
+    if (/^\s/.test(lines[i])) continue;
+    const t = parsed.text.match(TITLE_TYPE);
+    if (t) {
+      push(i, null, t[1], t[2] ?? null, parsed.text.slice(t[0].length));
+      continue;
+    }
+    const lead = parsed.text.match(LEAD_TYPE);
+    push(i, null, null, lead?.[1] ?? null, lead ? parsed.text.slice(lead[0].length) : parsed.text);
   }
   return out;
 }

@@ -174,7 +174,7 @@ const NONE: Current[] = [];
 
 export function Board({ backlog, changelog, apply, dir, onStopNow, running = NONE, actionsSlot = null, onAnswer }: Props) {
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
-  const done = useMemo(() => (changelog ? parseChangelog(changelog, 20) : []), [changelog]);
+  const done = useMemo(() => (changelog ? parseChangelog(changelog, Infinity) : []), [changelog]);
   const finished = useMemo(() => (changelog ? doneStats(changelog) : { total: 0, today: 0, week: 0 }), [changelog]);
   const groupRef: GroupRef = useRef(null);
   const [initialWidths] = useState(savedWidths);

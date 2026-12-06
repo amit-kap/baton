@@ -31,6 +31,7 @@ import {
 const duet = readFileSync(new URL("../../fixtures/projects/duet/backlog.md", import.meta.url), "utf8");
 const duetLog = readFileSync(new URL("../../fixtures/projects/duet/changelog.md", import.meta.url), "utf8");
 const baton = readFileSync(new URL("../../fixtures/projects/baton/backlog.md", import.meta.url), "utf8");
+const batonLog = readFileSync(new URL("../../fixtures/projects/baton/changelog.md", import.meta.url), "utf8");
 
 const cards = (src: string, column?: ColumnId) => parseBacklog(src).cards.filter((c) => !column || c.column === column);
 const byId = (src: string, id: string) => cards(src).find((c) => c.id === id)!;
@@ -396,6 +397,47 @@ describe("saveCard", () => {
   });
 });
 
+describe("every Done line", () => {
+  it("keeps every top-level line of Baton's changelog, each with its own stable key", () => {
+    const done = parseChangelog(batonLog, Infinity);
+    const bullets = batonLog.split("\n").filter((l) => /^[-*+] /.test(l)).length;
+    expect(done.length).toBe(bullets);
+    expect(done.length).toBeGreaterThanOrEqual(45);
+    expect(new Set(done.map((d) => d.ratingKey)).size).toBe(done.length);
+    expect(doneStats(batonLog).total).toBe(done.length);
+  });
+
+  it("reads the type, the commit and the key of a line with no ID", () => {
+    const log = "## 2026-12-06\n- `bug` After a limit the retry knows. 412d69b\n- `feat` Fable is an option. 78d7bcd\n- Plain line with a PR #42\n- Plain line\n  - a note under it\n";
+    const out = parseChangelog(log, Infinity);
+    expect(out).toHaveLength(4);
+    expect(out[0]).toMatchObject({ id: null, type: "bug", commit: "412d69b", ratingKey: "commit:412d69b" });
+    expect(out[2]).toMatchObject({ type: null, commit: "#42", ratingKey: "commit:#42" });
+    expect(out[3].commit).toBeNull();
+    expect(out[3].ratingKey).toMatch(/^line:[0-9a-f]{8}$/);
+  });
+
+  it("an older line with a repeated ID falls back to its commit", () => {
+    const keys = parseChangelog("- **B1** the board UI. cf3a0d1\n- **B1** Tauri scaffold. d45de06\n", Infinity).map((d) => d.ratingKey);
+    expect(keys).toEqual(["B1", "commit:d45de06"]);
+  });
+
+  it("an ID wins, and a commit shared by two lines falls back to the text", () => {
+    const log = "- **R4** `feat` Items at once. 2202928\n- `bug` Blocked item runs again. 2202928\n- `bug` Another on the same commit. 2202928\n";
+    const keys = parseChangelog(log, Infinity).map((d) => d.ratingKey);
+    expect(keys[0]).toBe("R4");
+    expect(keys[1]).toBe("commit:2202928");
+    expect(keys[2]).toMatch(/^line:/);
+  });
+
+  it("keys stay the same when lines are added above", () => {
+    const log = "- `bug` One. abc1234\n- Two\n";
+    const before = parseChangelog(log, Infinity).map((d) => d.ratingKey);
+    const after = parseChangelog("- **Z1** new\n" + log, Infinity).map((d) => d.ratingKey);
+    expect(after.slice(1)).toEqual(before);
+  });
+});
+
 describe("doneStats", () => {
   const log = [
     "# Changelog",
@@ -407,18 +449,18 @@ describe("doneStats", () => {
     "## 2026-12-01",
     "- **A1** `bug` One. abc1230",
     "  - not an entry",
-    "- prose, not an entry",
+    "- a line with no ID or title",
     "",
     "## 2026-11-20",
     "- **A0** `chore` Old. abc1200",
   ].join("\n");
 
   it("counts every entry, today's, and the last seven days'", () => {
-    expect(doneStats(log, new Date(2026, 11, 5, 12))).toEqual({ total: 4, today: 2, week: 3 });
+    expect(doneStats(log, new Date(2026, 11, 5, 12))).toEqual({ total: 5, today: 2, week: 4 });
   });
 
   it("counts nothing as today on a day without a heading, and drops days older than a week", () => {
-    expect(doneStats(log, new Date(2026, 11, 9, 12))).toEqual({ total: 4, today: 0, week: 2 });
+    expect(doneStats(log, new Date(2026, 11, 9, 12))).toEqual({ total: 5, today: 0, week: 2 });
   });
 
   it("is zero for an empty file", () => {
