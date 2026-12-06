@@ -1,5 +1,5 @@
 # Baton: backlog
-What is left to do. This is a tool (develop.md section 9): a finished item leaves the backlog and gets one line in `changelog.md`.
+What is left to do. The format and the rules are in `~/Personal/Projects/_process/develop.md`.
 
 Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** usage and several projects, **D** design pass (UX and UI), **L** run log and stats (built by hand, not in this backlog; done, see the changelog).
 
@@ -11,6 +11,8 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ### Design pass
 Work in this order: D1 decides what the rest fixes, and D5 polishes only what is final. Skills are in `~/Personal/SharedContext/Skills/`.
+
+## In progress
 
 ## Needs input
 

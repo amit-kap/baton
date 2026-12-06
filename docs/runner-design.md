@@ -148,7 +148,7 @@ All steps run in the item worktree, under the repo lock from step 6 on.
 1. `git add -A && git commit` (runner commits the agent's work).
 2. Squash to one commit: `git reset --soft $(git merge-base main HEAD) && git commit`.
 3. `git rebase main`. On conflict: abort, give the agent one fresh run to resolve on top of new `main`, then Needs input.
-4. Bookkeeping, by the runner, as a second commit (changed 2026-12-03, so the changelog line can name the work commit): remove the item from `backlog.md`, add the `changelog.md` line (`- **ID** \`type\` Title. <hash>`), set `updated`, `open` and the build number in `version` in the `concept.md` header (backlog-only commits do the same). If `main` moves before publishing, the bookkeeping commit is dropped and redone on the next round.
+4. Bookkeeping, by the runner, as a second commit (changed 2026-12-03, so the changelog line can name the work commit): remove the item from `backlog.md`, add the `changelog.md` line (`- **ID** \`type\` Title. <hash>`), set `updated` and `open` in the `concept.md` header (the build number is never written to a file) (backlog-only commits do the same). If `main` moves before publishing, the bookkeeping commit is dropped and redone on the next round.
 5. Reinstall if the lockfile changed. Run verify. Fail → Needs input with the tail of `verify.log`.
 6. Take the repo lock. If `main` moved since step 3, release and go back to step 3 (max 3 rounds).
 7. Publish commit `C` (below), release the lock, clean up.

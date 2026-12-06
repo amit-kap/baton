@@ -1,8 +1,7 @@
 ---
 name: Baton
 status: develop
-kind: tool
-version: 0.1 (build 121)
+version: 0.1
 open: 1
 track: personal
 platform: macos
@@ -22,7 +21,7 @@ updated: 2026-12-06
 AMIT SAYS (2026-12-03): each project holds its backlog as a board with columns **Inbox | Open | WIP | Done | Needs input**. Items can be added or moved. I can start and pause work on a project, and manage it from the UI instead of opening a Claude Code session each time.
 
 1. **Board per project:** reads and writes the project's `backlog.md` (and `changelog.md` for Done), so agents and the app share one source of truth.
-2. **Start / Pause per project:** the app runs Claude Code headless on the Open cards, one item per branch and PR, each in its own git worktree. Done means merged: the agent merges only when the project's verify passes; otherwise the card goes to Needs input with its question.
+2. **Start / Pause per project:** the app runs Claude Code headless on the Open cards, one item per branch, each in its own git worktree. Done means merged: the agent merges only when the project's verify passes; otherwise the card goes to Needs input with its question.
 3. **Several projects at once,** as I choose, with my Claude usage limits always visible.
 4. **Needs input** is answered inside the app; the card goes back to Open with the answer.
 5. **Later:** replace `map.html`, with ideas, research and develop in one app.
