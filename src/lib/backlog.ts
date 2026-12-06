@@ -6,6 +6,8 @@
  * prose, rules, Parked, Milestones, code fences, blank lines, line endings.
  */
 
+import { ruleLine, type AcceptedRule } from "./proposals";
+
 export type ColumnId = "inbox" | "open" | "wip" | "needs";
 
 /** Board columns backed by backlog.md, in board order. Done comes from changelog.md. */
@@ -488,9 +490,9 @@ export interface CardSetting {
 
 export type CardSettings = Record<string, CardSetting>;
 
-/** How to pick a model and effort; used by triage and by Suggest models. */
+/** How to pick a model and effort; used by triage and by Suggest models. The Fable sentence: AMIT SAYS 2026-12-06. */
 export const MODEL_RULE =
-  "easy work (a typo, rename, copy change, small style tweak, a single file) is haiku with low effort; a standard bounded feature or fix is sonnet with medium effort; hard work (security, migrations, concurrency, architecture, changes across the whole code) is opus with high effort.";
+  "easy work (a typo, rename, copy change, small style tweak, a single file) is haiku with low effort; a standard bounded feature or fix is sonnet with medium effort; hard work (security, migrations, concurrency, architecture, changes across the whole code) is opus with high effort. Never suggest fable: it is chosen by hand only.";
 
 const asModel = (v: unknown): Model | undefined => MODELS.find((m) => m === v);
 const asEffort = (v: unknown): Effort | undefined => EFFORTS.find((e) => e === v);
@@ -525,13 +527,16 @@ export function unsetCards(board: Board, settings: CardSettings, isLive: (c: Car
   return board.cards.filter((c) => c.column === "open" && c.id && !isLive(c) && !settingFor(settings, c.id).explicit);
 }
 
-/** The prompt that asks the model for a model and effort per card. */
-export function suggestPrompt(cards: Card[]): string {
+/** The rule, then this project's accepted results, one line each. */
+const ruleText = (rules: AcceptedRule[]) => [MODEL_RULE, ...rules.map(ruleLine)].join("\n");
+
+/** The prompt that asks the model for a model and effort per card. `rules` are the project's accepted model rules. */
+export function suggestPrompt(cards: Card[], rules: AcceptedRule[] = []): string {
   return [
     "Pick the Claude model and effort level that should implement each of these backlog items.",
-    `Rule: ${MODEL_RULE}`,
+    `Rule: ${ruleText(rules)}`,
     "Items:",
-    ...cards.map((c) => `- ${c.id}: ${brief(c.text)}${c.body ? ` (${brief(c.body, 160)})` : ""}`),
+    ...cards.map((c) => `- ${c.id}: ${c.type ? `(${c.type}) ` : ""}${brief(c.text)}${c.body ? ` (${brief(c.body, 160)})` : ""}`),
     "Answer with one entry per item, using its ID exactly.",
   ].join("\n");
 }
@@ -580,7 +585,7 @@ const brief = (s: string, n = 80) => {
 };
 
 /** The prompt that asks the model to turn one raw Inbox line into an item. */
-export function triagePrompt(board: Board, changelogSrc: string | null, note: string): string {
+export function triagePrompt(board: Board, changelogSrc: string | null, note: string, rules: AcceptedRule[] = []): string {
   const open = board.sections.find((s) => s.column === "open");
   const itemLine = (c: Card) => `  - ${c.id ?? "(no ID)"}: ${brief(c.text)}`;
   const parts: string[] = [
@@ -607,7 +612,7 @@ export function triagePrompt(board: Board, changelogSrc: string | null, note: st
   }
   parts.push(
     "letter is one capital letter for the ID, used only when the group has no IDs yet. duplicateOf is the ID of an existing item this repeats, or null.",
-    `model and effort: ${MODEL_RULE}`,
+    `model and effort: ${ruleText(rules)}`,
   );
   return parts.join("\n");
 }

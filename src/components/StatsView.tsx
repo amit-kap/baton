@@ -5,7 +5,7 @@ import { SegmentedControl } from "@amit-kap/glaze/components/segmented-control";
 import { Spinner } from "@amit-kap/glaze/components/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@amit-kap/glaze/components/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
-import { revealPath } from "../lib/api";
+import { decideProposal, revealPath } from "../lib/api";
 import { errorToast } from "../lib/notify";
 import {
   DASH,
@@ -24,7 +24,9 @@ import {
   type Stats,
   type StatsRange,
 } from "../lib/stats";
+import { proposalAction, proposalResult, type Proposal } from "../lib/proposals";
 import { ago } from "../lib/time";
+import { useProposals } from "../lib/useProposals";
 import { useStats } from "../lib/useStats";
 import { TrendChart } from "./TrendChart";
 
@@ -243,6 +245,30 @@ function Phases({ s }: { s: Stats }) {
   );
 }
 
+/** What the run log suggests about which model fits which kind of item; Accept feeds the model rule. */
+function Suggestions({ proposals, onDecide }: { proposals: Proposal[]; onDecide: (p: Proposal, accept: boolean) => void }) {
+  if (proposals.length === 0) return null;
+  return (
+    <Section title="Model suggestions">
+      <ul className="flex flex-col divide-y divide-border">
+        {proposals.map((p) => (
+          <li key={`${p.project}/${p.key}`} className="flex items-center gap-3 py-2">
+            <p className="min-w-0 flex-1 text-sm break-words">
+              {capitalise(p.project)} <code className="font-mono text-xs">{p.itemType}</code> on {capitalise(p.from)}: {proposalResult(p)} {"\u2192"} {proposalAction(p)}
+            </p>
+            <Button variant="outline" size="sm" onClick={() => onDecide(p, false)}>
+              Reject
+            </Button>
+            <Button size="sm" onClick={() => onDecide(p, true)}>
+              Accept
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
 /**
  * The run statistics of one project (`dir`) or of all (`null`). The headline is how often
  * the agent had to ask: Needs input per 10 items. Everything is neutral; only the word
@@ -251,6 +277,15 @@ function Phases({ s }: { s: Stats }) {
 export function StatsView({ dir }: { dir: string | null }) {
   const [range, setRange] = useState<StatsRange>("30d");
   const { stats: s, error } = useStats(dir, range);
+  const { proposals, setProposals, reload } = useProposals(dir);
+
+  const decide = (p: Proposal, accept: boolean) => {
+    setProposals((all) => all.filter((x) => x !== p));
+    decideProposal(p, accept).catch((e) => {
+      errorToast(accept ? "Could not accept the suggestion" : "Could not reject the suggestion", e);
+      void reload();
+    });
+  };
 
   return (
     <div className="@container min-h-0 flex-1 overflow-y-auto">
@@ -268,6 +303,7 @@ export function StatsView({ dir }: { dir: string | null }) {
           </div>
         ) : (
           <>
+            <Suggestions proposals={proposals} onDecide={decide} />
             <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-[1.4fr_repeat(4,1fr)]">
               <Tile main label="Needs input per 10 items" value={fmtRate(s.needsPer10)} />
               <Tile label="Items done" value={String(s.itemsDone)} />

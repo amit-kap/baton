@@ -10,6 +10,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import type { Config, Current, Mode, Project, ProjectState, Stamp, Usage } from "../lib/api";
 import { deleteCard, parseBacklog, parseChangelog } from "../lib/backlog";
+import type { AcceptedRule, Proposal } from "../lib/proposals";
 import type { Stats, StatsRange } from "../lib/stats";
 import { mergeRating, type PendingRating, type RatingInput, type Ratings } from "../lib/ratings";
 
@@ -256,6 +257,15 @@ const created: Record<string, Record<string, number>> = {
 const updated: Record<string, Record<string, Stamp>> = {};
 const ratings: Record<string, Ratings> = {};
 
+// ---------- model proposals ----------
+
+const PROPOSALS: Proposal[] = [
+  { project: "duet", itemType: "bug", from: "haiku", to: "sonnet", runs: 9, failed: 4, avgRating: null, key: "bug:haiku" },
+  { project: "baton", itemType: "feat", from: "opus", to: "sonnet", runs: 6, failed: 0, avgRating: 4.5, key: "feat:opus" },
+];
+const decided = new Set<string>();
+const rules: Record<string, AcceptedRule[]> = {};
+
 // ---------- stats ----------
 
 const WEEK_SECS = 7 * 86400;
@@ -460,6 +470,17 @@ const commands: Record<string, (a: Args) => unknown> = {
     const fixes = old && (ratings[dir]?.[old]?.score ?? 0) >= 3 && !mine?.fixOffered?.includes(old) ? [old] : [];
     return !mine || fixes.length ? { item: first.id, fixes } : null;
   },
+  model_proposals: ({ dir }) => {
+    const folder = (dir as string | null)?.split("/").pop();
+    return PROPOSALS.filter((p) => !decided.has(`${p.project}/${p.key}`) && (!folder || p.project === folder));
+  },
+  decide_proposal: ({ proposal, accept }) => {
+    const p = proposal as Proposal;
+    decided.add(`${p.project}/${p.key}`);
+    if (accept) (rules[p.project] ??= []).push({ itemType: p.itemType, from: p.from, to: p.to, runs: p.runs, failed: p.failed, at: now() });
+    changed();
+  },
+  model_rules: ({ dir }) => rules[(dir as string).split("/").pop() ?? ""] ?? [],
   stats: ({ dir, range }) => mockStats(dir as string | null, range as StatsRange),
   card_updated: ({ dir }) => updated[dir] ?? {},
   record_updated: ({ dir, entries, drop }) => {

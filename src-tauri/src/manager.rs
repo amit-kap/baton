@@ -5,6 +5,7 @@
 
 use crate::asks;
 use crate::bookkeeping;
+use crate::proposals::{self, Accepted, Proposal};
 use crate::ratings::{self, PendingRating, RatingInput, Ratings};
 use crate::runlog;
 use crate::runner::{self, ItemRun, Outcome, Settings};
@@ -286,6 +287,7 @@ pub struct Manager {
     caffeinate: Mutex<Option<Child>>,
     models_lock: Mutex<()>,
     ratings_lock: Mutex<()>,
+    rules_lock: Mutex<()>,
     /// Held from an answer's backlog commit to its log line, and across the reconciler.
     asks_lock: Mutex<()>,
     notify: Box<dyn Fn() + Send + Sync>,
@@ -425,6 +427,7 @@ impl Manager {
             caffeinate: Mutex::new(None),
             models_lock: Mutex::new(()),
             ratings_lock: Mutex::new(()),
+            rules_lock: Mutex::new(()),
             asks_lock: Mutex::new(()),
             notify,
         })
@@ -504,6 +507,35 @@ impl Manager {
     pub fn pending_rating(&self, project: &str) -> Option<PendingRating> {
         let all = self.get_ratings(project);
         ratings::pending(&self.home, Path::new(project), &all, runlog::now())
+    }
+
+    /// Model proposals for one project (a folder name), or for all.
+    pub fn model_proposals(&self, project: Option<&str>) -> Vec<Proposal> {
+        let _g = self.rules_lock.lock().unwrap();
+        proposals::proposals(&self.home, project)
+    }
+
+    /// Accept or reject a proposal; remembered in the project's rules file.
+    pub fn decide_proposal(&self, proposal: &Proposal, accept: bool) -> Result<(), String> {
+        let name = Path::new(&proposal.project).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if name.is_empty() || proposal.item_type.is_empty() || !MODELS.contains(&proposal.from.as_str()) || !MODELS.contains(&proposal.to.as_str()) {
+            return Err("That proposal is not valid".into());
+        }
+        {
+            let _g = self.rules_lock.lock().unwrap();
+            let mut rules = proposals::read_rules(&self.home, &name);
+            proposals::decide(&mut rules, proposal, accept, runlog::now());
+            write_json(&proposals::rules_file(&self.home, &name), &rules);
+        }
+        (self.notify)();
+        Ok(())
+    }
+
+    /// The accepted model rules of a project (its path).
+    pub fn model_rules(&self, project: &str) -> Vec<Accepted> {
+        let name = Path::new(project).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let _g = self.rules_lock.lock().unwrap();
+        proposals::read_rules(&self.home, &name).accepted
     }
 
     pub fn card_models(&self, project: &str) -> CardModels {
@@ -1310,6 +1342,19 @@ mod tests {
     }
 
     #[test]
+    fn model_rules_store_accept_and_reject() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Manager::new(tmp.path().join("home"), String::new(), Box::new(|| {}));
+        let p = Proposal { project: "demo".into(), item_type: "bug".into(), from: "haiku".into(), to: "sonnet".into(), runs: 9, failed: 4, avg_rating: None, key: "bug:haiku".into() };
+        assert!(m.model_rules("/x/demo").is_empty());
+        m.decide_proposal(&p, true).unwrap();
+        let rules = m.model_rules("/x/demo");
+        assert_eq!((rules.len(), rules[0].to.as_str()), (1, "sonnet"));
+        assert!(tmp.path().join("home/model-rules/demo.json").exists());
+        assert!(m.decide_proposal(&Proposal { to: "gpt".into(), ..p }, true).is_err());
+    }
+
+    #[test]
     fn ratings_store_validate_and_clear() {
         let tmp = tempfile::tempdir().unwrap();
         let m = Manager::new(tmp.path().join("home"), String::new(), Box::new(|| {}));
@@ -1470,6 +1515,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let runs: Vec<&runlog::RunRecord> = log.iter().filter_map(|e| if let runlog::Entry::Run(r) = e { Some(r) } else { None }).collect();
         let seen: Vec<(&str, &str, &str)> = runs.iter().map(|r| (r.item.as_str(), r.outcome.as_str(), r.reason.as_str())).collect();
         assert_eq!(seen, [("A1", "done", "done"), ("A2", "done", "done"), ("A3", "needs_input", "agent_asked")]);
+        assert!(runs.iter().all(|r| r.item_type.as_deref() == Some("feat")), "{runs:?}");
         assert!(runs.iter().all(|r| r.project == "demo" && r.model == DEFAULT_MODEL && r.effort == DEFAULT_EFFORT && r.attempt == 1));
 
         // The question is logged once, as an open ask.

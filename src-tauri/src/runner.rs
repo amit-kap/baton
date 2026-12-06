@@ -1048,6 +1048,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
     sync_from_origin(project)?;
     let main_src = main_backlog(project)?;
     let item = bookkeeping::find_item(&main_src, id).ok_or(format!("{id} is not in backlog.md on main"))?;
+    rec.rec.item_type = item.item_type.clone();
 
     say(r, rec, "worktree", &p.worktree.to_string_lossy());
     ensure_worktree(project, &p)?;

@@ -38,6 +38,9 @@ pub struct RunRecord {
     /// End time, Unix seconds.
     pub at: i64,
     pub item: String,
+    /// The item's type (`bug`, `feat`...), when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_type: Option<String>,
     pub run_id: String,
     pub started_at: i64,
     /// `done` | `needs_input` | `interrupted` | `blocked` | `error`.
@@ -106,6 +109,19 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// The item type in a run prompt's first line, "Backlog item D1 (`bug`):".
+pub fn parse_prompt_type(prompt: &str) -> Option<String> {
+    let line = prompt.lines().next()?;
+    let rest = line.strip_prefix("Backlog item ")?;
+    let inner = rest.split_once("(`")?.1.split_once("`)")?.0.trim();
+    (!inner.is_empty()).then(|| inner.to_string())
+}
+
+/// The item type recorded in a run folder's `prompt.md`.
+pub fn prompt_type(run_dir: &Path) -> Option<String> {
+    parse_prompt_type(&fs::read_to_string(run_dir.join("prompt.md")).ok()?)
+}
+
 /// The first `max` characters of `s`.
 pub fn truncate(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
@@ -147,6 +163,14 @@ mod tests {
 
     fn sample() -> RunRecord {
         RunRecord { v: V, project: "demo".into(), item: "D1".into(), outcome: "done".into(), reason: "done".into(), attempt: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn prompt_type_from_the_first_line() {
+        assert_eq!(parse_prompt_type("Backlog item D1 (`bug`):\n\nfix it\n").as_deref(), Some("bug"));
+        assert_eq!(parse_prompt_type("Backlog item D1 (``):\n\nx"), None);
+        assert_eq!(parse_prompt_type("p"), None);
+        assert_eq!(parse_prompt_type(""), None);
     }
 
     #[test]

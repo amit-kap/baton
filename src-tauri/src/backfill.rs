@@ -93,6 +93,7 @@ fn run_record(project: &str, item: &str, dir: &Path, commit: Option<&String>) ->
         project: project.to_string(),
         at: newest.unwrap_or(started_at),
         item: item.to_uppercase(),
+        item_type: runlog::prompt_type(dir),
         run_id,
         started_at,
         backfilled: true,
@@ -395,7 +396,7 @@ mod tests {
         // 2: events with a result and a needs_input verdict.
         let d = runs.join("a1/1700000200-2");
         fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("prompt.md"), "p").unwrap();
+        fs::write(d.join("prompt.md"), "Backlog item A1 (`feat`):\n\np").unwrap();
         fs::write(
             d.join("events.ndjson"),
             "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-4-7\"}\n\
@@ -424,6 +425,7 @@ mod tests {
         let r2 = &runs["1700000200-2"];
         assert_eq!((r2.reason.as_str(), r2.detail.as_str(), r2.model.as_str(), r2.cost_usd, r2.turns), ("agent_asked", "Red or blue?", "opus", Some(0.5), Some(3)));
         assert_eq!(r2.verdict.as_deref(), Some("needs_input"));
+        assert_eq!((r2.item_type.as_deref(), r1.item_type.as_deref()), (Some("feat"), None));
         assert!(r2.backfilled && r2.attempt == 0 && r2.started_at == 1700000200);
         let r3 = &runs["1700000300-3"];
         assert_eq!((r3.outcome.as_str(), r3.reason.as_str()), ("done", "done"));
@@ -497,5 +499,6 @@ mod tests {
                 st.needs_by_cause.len(), st.questions.len(), st.by_model.len(), st.phases.len());
             assert!(st.items_run > 0 && !st.questions.is_empty());
         }
+        eprintln!("proposals: {:?}", crate::proposals::proposals(&home, None));
     }
 }

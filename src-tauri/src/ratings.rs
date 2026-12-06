@@ -78,6 +78,12 @@ pub fn build(input: RatingInput, at: i64) -> Result<Option<Rating>, String> {
     Ok(if empty { None } else { Some(rating) })
 }
 
+/// A project's stored ratings, by project folder name.
+pub fn read(home: &Path, project: &str) -> Ratings {
+    let path = home.join("ratings").join(format!("{project}.json"));
+    fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
 /// A rating by item ID, ignoring case.
 pub fn find<'a>(ratings: &'a Ratings, id: &str) -> Option<&'a Rating> {
     ratings.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| v)

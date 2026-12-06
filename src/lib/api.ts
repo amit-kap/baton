@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { CardSettings } from "./backlog";
 import type { PendingRating, RatingInput, Ratings } from "./ratings";
+import type { AcceptedRule, Proposal } from "./proposals";
 import type { Stats, StatsRange } from "./stats";
 
 export interface Project {
@@ -183,3 +184,12 @@ export const pendingRating = (dir: string) => invoke<PendingRating | null>("pend
 
 /** The numbers behind the Stats view: one project's (`dir`) or all projects' (`null`) over a range. */
 export const stats = (dir: string | null, range: StatsRange) => invoke<Stats>("stats", { dir, range });
+
+// ---------- model proposals ----------
+
+/** Model proposals from the run log: one project's (`dir`) or all projects' (`null`). */
+export const modelProposals = (dir: string | null) => invoke<Proposal[]>("model_proposals", { dir });
+/** Accept or reject a proposal (it carries its own project). */
+export const decideProposal = (proposal: Proposal, accept: boolean) => invoke<void>("decide_proposal", { proposal, accept });
+/** The proposals Amit accepted for a project. */
+export const modelRules = (dir: string) => invoke<AcceptedRule[]>("model_rules", { dir });

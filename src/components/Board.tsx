@@ -63,7 +63,7 @@ import {
   cardKey,
   splitTitle,
 } from "../lib/backlog";
-import { openPath, type Current, setCardModel, setCardModels, suggestModels, triage } from "../lib/api";
+import { openPath, type Current, setCardModel, setCardModels, suggestModels, triage, modelRules } from "../lib/api";
 import { useCardModels } from "../lib/useCardModels";
 import { useCardCreated } from "../lib/useCardCreated";
 import { useCardUpdated } from "../lib/useCardUpdated";
@@ -276,7 +276,8 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     if (triages[card.raw]) return;
     setTriages((t) => ({ ...t, [card.raw]: { status: "loading", spot } }));
     try {
-      const json = await triage(dir, triagePrompt(board, changelog, card.body ? `${card.text}\n${card.body}` : card.text));
+      const rules = await modelRules(dir).catch(() => []);
+      const json = await triage(dir, triagePrompt(board, changelog, card.body ? `${card.text}\n${card.body}` : card.text, rules));
       const result = parseTriage(json, openGroups);
       setTriages((t) => ({ ...t, [card.raw]: { status: "proposal", card, spot, result } }));
     } catch (e) {
@@ -387,7 +388,8 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     }
     setSuggest({ status: "loading" });
     try {
-      const json = await suggestModels(dir, suggestPrompt(cards));
+      const rules = await modelRules(dir).catch(() => []);
+      const json = await suggestModels(dir, suggestPrompt(cards, rules));
       const found = parseSuggestions(json, cards.map((c) => c.id!));
       const items = cards.filter((c) => found[c.id!]).map((c) => ({ id: c.id!, title: c.text, ...found[c.id!] }));
       if (!items.length) throw new Error("No suggestions came back");

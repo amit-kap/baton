@@ -4,6 +4,7 @@
 mod backfill;
 mod bookkeeping;
 mod created;
+mod proposals;
 mod ratings;
 mod ship;
 mod stats;
@@ -469,6 +470,26 @@ async fn stats(m: State<'_, Arc<Manager>>, dir: Option<String>, range: String) -
     tauri::async_runtime::spawn_blocking(move || stats::stats(&home, project.as_deref(), since, now)).await.map_err(|e| e.to_string())
 }
 
+/// Model proposals from the run log: one project's (`dir`) or all projects' (`null`).
+#[tauri::command]
+async fn model_proposals(m: State<'_, Arc<Manager>>, dir: Option<String>) -> Result<Vec<proposals::Proposal>, String> {
+    let m = m.inner().clone();
+    let project = dir.and_then(|d| Path::new(&d).file_name().map(|n| n.to_string_lossy().to_string()));
+    tauri::async_runtime::spawn_blocking(move || m.model_proposals(project.as_deref())).await.map_err(|e| e.to_string())
+}
+
+/// Accepts or rejects a proposal; the project is the proposal's own.
+#[tauri::command]
+fn decide_proposal(m: State<Arc<Manager>>, proposal: proposals::Proposal, accept: bool) -> Result<(), String> {
+    m.decide_proposal(&proposal, accept)
+}
+
+/// The accepted model rules of a project.
+#[tauri::command]
+fn model_rules(m: State<Arc<Manager>>, dir: String) -> Vec<proposals::Accepted> {
+    m.model_rules(&dir)
+}
+
 /// The finished run Baton should ask about next, if any.
 #[tauri::command]
 fn pending_rating(m: State<Arc<Manager>>, dir: String) -> Option<ratings::PendingRating> {
@@ -614,6 +635,9 @@ pub fn run() {
             set_rating,
             pending_rating,
             stats,
+            model_proposals,
+            decide_proposal,
+            model_rules,
             card_created,
             record_created,
             set_card_model,

@@ -21,11 +21,13 @@ import {
   settingFor,
   settingLabel,
   suggestPrompt,
+  MODEL_RULE,
   unsetCards,
   triageCard,
   triagePrompt,
   type ColumnId,
 } from "./backlog";
+import type { AcceptedRule } from "./proposals";
 
 // Copies of real files, read only. Tests never write to disk.
 const duet = readFileSync(new URL("../../fixtures/projects/duet/backlog.md", import.meta.url), "utf8");
@@ -360,6 +362,29 @@ describe("model and effort", () => {
     const p = suggestPrompt(all.slice(0, 2));
     expect(p).toContain("- U22:");
     expect(p).toContain("opus with high effort");
+  });
+
+  it("tells the model never to suggest fable", () => {
+    expect(MODEL_RULE).toContain("Never suggest fable: it is chosen by hand only.");
+    expect(suggestPrompt([])).toContain("Never suggest fable");
+    expect(triagePrompt(parseBacklog(duet), duetLog, "x")).toContain("Never suggest fable");
+  });
+
+  it("adds the project's accepted rules to the Suggest prompt, naming the card's type", () => {
+    const rule: AcceptedRule = { itemType: "bug", from: "haiku", to: "sonnet", runs: 9, failed: 4, at: 1 };
+    const board = parseBacklog("## Open items\n- [ ] **B1** `bug` Crash on save\n- [ ] **F1** `feat` New thing\n");
+    const open = board.cards.filter((c) => c.column === "open");
+    const line = "This project's results: for `bug` items use sonnet, not haiku (4 of 9 runs on haiku failed).";
+    const p = suggestPrompt(open, [rule]);
+    expect(p).toContain(line);
+    expect(p).toContain("- B1: (bug) Crash on save");
+    expect(p.indexOf(MODEL_RULE)).toBeLessThan(p.indexOf(line));
+    expect(suggestPrompt(open)).not.toContain("This project's results");
+    expect(suggestPrompt(open, [])).not.toContain(line);
+    const t = triagePrompt(parseBacklog(duet), duetLog, "x", [rule, { ...rule, itemType: "feat", from: "opus", to: "sonnet", runs: 6, failed: 0 }]);
+    expect(t).toContain(line);
+    expect(t).toContain("for `feat` items use sonnet, not opus (all 6 runs on opus passed).");
+    expect(triagePrompt(parseBacklog(duet), duetLog, "x")).not.toContain("This project's results");
   });
 
   it("keeps only the IDs asked about and repairs each answer", () => {

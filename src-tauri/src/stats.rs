@@ -6,7 +6,6 @@ use crate::ratings::{self, Ratings};
 use crate::runlog::{self, Entry, RunRecord};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::path::Path;
 
 const WEEK: i64 = 7 * 86400;
@@ -106,11 +105,6 @@ type Key = (String, String);
 
 fn key(project: &str, item: &str) -> Key {
     (project.to_string(), item.to_lowercase())
-}
-
-fn read_ratings(home: &Path, project: &str) -> Ratings {
-    let path = home.join("ratings").join(format!("{project}.json"));
-    fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// An outcome that is not a real attempt at the item.
@@ -291,7 +285,7 @@ pub fn stats(home: &Path, project: Option<&str>, since: Option<i64>, _now: i64) 
         item_group.insert(k, m.clone());
         let t = tally.entry(m.clone()).or_default();
         t.0 += 1;
-        let ratings = ratings_by_project.entry(k.0.clone()).or_insert_with(|| read_ratings(home, &k.0));
+        let ratings = ratings_by_project.entry(k.0.clone()).or_insert_with(|| ratings::read(home, &k.0));
         if let Some(s) = ratings::find(ratings, &k.1).and_then(|r| r.score) {
             t.2.push(s);
         }
@@ -366,6 +360,7 @@ pub fn since_for(range: &str, now: i64) -> Result<Option<i64>, String> {
 mod tests {
     use super::*;
     use crate::asks::{Ask, Resolved};
+    use std::fs;
 
     // 2026-12-07 is a Monday.
     const W0: i64 = 1_796_601_600;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DASH, causeLabel, fmtCost, fmtDuration, fmtPct, fmtRate, howLabel, phaseLabel, shareOfTotal, shares, weekLabel } from "./stats";
+import { isUp, proposalSentence, ruleLine, type Proposal } from "./proposals";
 import { labelIndexes, linePaths, nearestIndex, niceMax, ticks, xAt, yAt } from "./chart";
 
 describe("formatters", () => {
@@ -77,5 +78,20 @@ describe("chart maths", () => {
     expect(many[many.length - 1]).toBe(19);
     expect(many.length).toBeLessThanOrEqual(7);
     expect(labelIndexes(0, 4)).toEqual([]);
+  });
+});
+
+describe("proposal words", () => {
+  const up: Proposal = { project: "duet", itemType: "bug", from: "haiku", to: "sonnet", runs: 9, failed: 4, avgRating: null, key: "bug:haiku" };
+  const down: Proposal = { project: "baton", itemType: "feat", from: "opus", to: "sonnet", runs: 6, failed: 0, avgRating: 4.5, key: "feat:opus" };
+  it("says what happened and what to do", () => {
+    expect(proposalSentence(up)).toBe("Duet `bug` on Haiku: 4 of 9 failed \u2192 use Sonnet");
+    expect(proposalSentence(down)).toBe("Baton `feat` on Opus: 6 of 6 passed, rated 4.5 \u2192 try Sonnet");
+    expect([isUp(up), isUp(down)]).toEqual([true, false]);
+  });
+  it("writes one prompt line per rule", () => {
+    expect(ruleLine({ itemType: "bug", from: "haiku", to: "sonnet", runs: 9, failed: 4, at: 1 })).toBe(
+      "This project's results: for `bug` items use sonnet, not haiku (4 of 9 runs on haiku failed).",
+    );
   });
 });
