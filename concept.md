@@ -2,12 +2,12 @@
 name: Baton
 status: develop
 kind: tool
-version: build 95
+version: build 107
 open: 1
 track: personal
 platform: macos
 interest: Run my develop projects from one app instead of opening a Claude Code session each time
-next: "Triage the Inbox: L1 run log, L2 stats view and three notes"
+next: "Triage the Inbox: two notes"
 repo: https://github.com/amit-kap/baton
 source: Amit, 2026-12-03 (from the Projects develop flow)
 updated: 2026-12-06

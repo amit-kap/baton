@@ -5,6 +5,9 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-06
+- **L2** `feat` Stats view, per project and for all projects: Needs input per 10 items first, with its weekly trend, causes and every question, a model table and time by phase; model suggestions from the results feed the model rule. ccb48dc
+- **L3** `feat` Rate Done items 1 to 5 on the card, in the item dialog, or once when the status bar asks; every changelog line now shows in Done. 7973aec
+- **L1** `feat` Run log and Needs input log: one line per run and per question, with its cause and how it was resolved; Rebuild history fills them in from past runs. cd41a83
 - **D2** `ux` Dropped, not built: the screen states were already covered by an earlier UI change (Needs input answer: not relevant).
 - `bug` After a usage limit or Stop, the retry tells the agent the branch already holds its earlier work. 412d69b
 

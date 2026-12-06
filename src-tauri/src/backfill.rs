@@ -480,7 +480,7 @@ mod tests {
             let open: Vec<String> = asks::open_asks(&lines, &name).into_iter().map(|a| a.item).collect();
             eprintln!("still open: {open:?}");
         }
-        // The hand count of 2026-12-06 (docs/run-log-plan.md, step 3).
+        // The hand count of 2026-12-06 (the run-log plan, step 3; see the L1 changelog line).
         let lines = asks::read(&home);
         let asks_of = |name: &str| lines.iter().filter(|l| matches!(l, AskLine::Ask(a) if a.project == name)).count();
         assert_eq!((asks_of("baton"), asks_of("duet")), (6, 14));

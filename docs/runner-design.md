@@ -302,6 +302,12 @@ Location: `~/Library/Application Support/Baton/`. Format: JSON with `schemaVersi
 2. `projects/<project>.json`: `mode` (`stopped | running | pausing | waitingLimit | blocked`), and `current` = `{itemId, runId, sessionId, phase, attempt, branch, worktree, baseSha, pid, pidStartedAt, startedAt}` or null; `running` = every item in flight, oldest first (`current` is the first), and launch recovery cleans each one; `maxItems` (1–3); `mergePending` = `{itemId, commit}` or null. Ship runs once, after the last item ends.
 3. `usage.json`: `{fiveHour: {pct, resetsAt}, sevenDay: {pct, resetsAt}, asOf, source}`.
 4. `runs/...`: the per-run folders from section 5.
+5. `runs.jsonl`: one line per item run (reason code, phase times, cost, tokens, model, effort, usage) and per project event (start, pause, stop, usage hold, crash recovery).
+6. `needs-input.jsonl`: one line per ask (cause, question, options, run) and per resolution (how, answer, wait).
+7. `ratings/<project>.json`: a Done item's rating by key (ID, `commit:<hash>` or `line:<hash>`): score 1 to 5, note, tag, skipped.
+8. `model-rules/<project>.json`: model proposals accepted and rejected; accepted ones go into the Suggest models and triage prompts.
+
+Every log line has `v` (schema version), `project` and `at` (Unix seconds); writes append under a lock and a bad line is skipped on read. Settings > Runner > Rebuild history fills both logs in from the run folders and each project's `backlog.md` history.
 
 Not stored: card text, order, questions, answers, done history (they live in `backlog.md` and `changelog.md` on `main`). Existing `baton/*` branches and worktrees are read from git on launch.
 
