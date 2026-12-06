@@ -6,6 +6,7 @@ mod created;
 mod ship;
 pub mod manager;
 pub mod runner;
+pub mod runlog;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;

@@ -4,6 +4,7 @@
 //! sections 4–7).
 
 use crate::bookkeeping;
+use crate::runlog;
 use crate::runner::{self, ItemRun, Outcome, Settings};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -421,6 +422,12 @@ impl Manager {
         &self.home
     }
 
+    /// One project event into the run log.
+    fn log_event(&self, project: &str, event: &str, item: Option<&str>, detail: Option<&str>) {
+        let name = runner::project_name(Path::new(project));
+        runlog::append(&self.home, &runlog::Entry::Event(runlog::ProjectEvent::new(&name, event, item, detail)));
+    }
+
     /// The model and effort stored for an item, else the project default, else Baton's defaults.
     fn model_for(&self, project: &str, id: &str) -> (String, String) {
         let all = self.card_models(project);
@@ -719,6 +726,7 @@ impl Manager {
             state.upgrade();
             let was_running = matches!(state.mode, Mode::Running | Mode::Pausing | Mode::WaitingLimit | Mode::WaitingSlot);
             for cur in &state.running {
+                self.log_event(p, "crash_recovery", Some(&cur.item_id), None);
                 let _ = runner::cleanup_after_crash(Path::new(p), &cur.item_id);
             }
             self.with_live(p, |l| {
@@ -760,6 +768,7 @@ impl Manager {
         if already {
             return Ok(());
         }
+        self.log_event(project, "start", None, None);
         let me = self.clone();
         let project = project.to_string();
         std::thread::spawn(move || {
@@ -782,6 +791,9 @@ impl Manager {
 
     /// Finish every item in flight, start nothing new.
     pub fn pause(&self, project: &str) {
+        if self.is_running(project) {
+            self.log_event(project, "pause", None, None);
+        }
         self.with_live(project, |l| {
             l.pause.store(true, Ordering::SeqCst);
             if l.state.mode == Mode::Running && l.state.current.is_some() {
@@ -794,6 +806,9 @@ impl Manager {
 
     /// Stop now: every agent in flight is interrupted, its work stays on its branch.
     pub fn stop_now(&self, project: &str) {
+        if self.is_running(project) {
+            self.log_event(project, "stop_now", None, None);
+        }
         self.with_live(project, |l| {
             l.pause.store(true, Ordering::SeqCst);
             l.stop.store(true, Ordering::SeqCst);
@@ -949,12 +964,14 @@ impl Manager {
         if let Some((why, until)) = hold {
             if run.busy.is_empty() {
                 let until = until.unwrap_or(now() + 15 * 60) + 120;
+                self.log_event(project, "hold_start", None, Some(&why));
                 self.update(project, |s| {
                     s.mode = Mode::WaitingLimit;
                     s.wait_until = Some(until);
                     s.message = Some(format!("Holding: {why}"));
                 });
                 self.wait(until, pause);
+                self.log_event(project, "hold_end", None, None);
                 self.update(project, |s| {
                     s.wait_until = None;
                     s.message = None;
@@ -1004,7 +1021,12 @@ impl Manager {
             apply_rate_event(&mut u, v, now());
             write_json(&usage_home.join("usage.json"), &*u);
         };
-        let mut run = ItemRun { settings: &settings, project: path, id, attempt, stop: &stop_fn, progress: &mut progress, usage: &mut usage };
+        let (model, effort) = self.model_for(project, id);
+        let usage_pct = || {
+            let u = self.usage.lock().unwrap();
+            runlog::UsagePct { five_hour: u.five_hour.pct, seven_day: u.seven_day.pct }
+        };
+        let mut run = ItemRun { settings: &settings, project: path, id, attempt, stop: &stop_fn, progress: &mut progress, usage: &mut usage, model, effort, usage_pct: &usage_pct };
         runner::run_item(&mut run)
     }
 
@@ -1335,6 +1357,14 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let needs = backlog.find("## Needs input").expect("Needs input section");
         assert!(backlog[needs..].contains("- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n"), "{backlog}");
 
+        // The run log: a start event, then one run line per item.
+        let log = runlog::read(&home);
+        assert!(log.iter().any(|e| matches!(e, runlog::Entry::Event(ev) if ev.event == "start" && ev.project == "demo")), "{log:?}");
+        let runs: Vec<&runlog::RunRecord> = log.iter().filter_map(|e| if let runlog::Entry::Run(r) = e { Some(r) } else { None }).collect();
+        let seen: Vec<(&str, &str, &str)> = runs.iter().map(|r| (r.item.as_str(), r.outcome.as_str(), r.reason.as_str())).collect();
+        assert_eq!(seen, [("A1", "done", "done"), ("A2", "done", "done"), ("A3", "needs_input", "agent_asked")]);
+        assert!(runs.iter().all(|r| r.project == "demo" && r.model == DEFAULT_MODEL && r.effort == DEFAULT_EFFORT && r.attempt == 1));
+
         // Answering puts it back on top of Open with the answer; the next run sees it.
         m.answer(&p, "A3", "Blue").unwrap();
         let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
@@ -1368,6 +1398,22 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let s = m.snapshot(&[p]).projects.into_iter().next().unwrap();
         assert_eq!(s.mode, Mode::Stopped);
         assert!(s.resume_offer);
+    }
+
+    #[test]
+    fn recovery_logs_a_crash_for_each_item_in_flight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let p = tmp.path().join("p").to_string_lossy().to_string();
+        let mut state = ProjectState { mode: Mode::Running, path: p.clone(), ..Default::default() };
+        state.set_running(vec![Current { item_id: "A1".into(), ..Default::default() }]);
+        write_json(&state_file(&home, &p), &state);
+        let m = Manager::new(home.clone(), String::new(), Box::new(|| {}));
+        m.recover(&[p]);
+        let log = runlog::read(&home);
+        assert_eq!(log.len(), 1, "{log:?}");
+        let runlog::Entry::Event(e) = &log[0] else { panic!("{log:?}") };
+        assert_eq!((e.event.as_str(), e.item.as_deref(), e.project.as_str()), ("crash_recovery", Some("A1"), "p"));
     }
 
     #[test]

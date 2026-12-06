@@ -61,12 +61,62 @@ fn fixture(verify: Option<&str>, agent_cmd: String) -> Fixture {
 }
 
 fn run(f: &Fixture, id: &str) -> Result<Outcome, String> {
+    run_with(f, id, 1, &|| false)
+}
+
+/// The run log numbers the fixture passes in.
+fn pct() -> runlog::UsagePct {
+    runlog::UsagePct { five_hour: Some(10.0), seven_day: Some(20.0) }
+}
+
+fn run_with(f: &Fixture, id: &str, attempt: u32, stop: &dyn Fn() -> bool) -> Result<Outcome, String> {
     let mut phases = Vec::new();
     let mut progress = |p: &str, _: &str| phases.push(p.to_string());
     let mut usage = |_: &serde_json::Value| {};
-    let stop = || false;
-    let mut r = ItemRun { settings: &f.settings, project: &f.project, id, attempt: 1, stop: &stop, progress: &mut progress, usage: &mut usage };
+    let mut r = ItemRun {
+        settings: &f.settings,
+        project: &f.project,
+        id,
+        attempt,
+        stop,
+        progress: &mut progress,
+        usage: &mut usage,
+        model: "sonnet".into(),
+        effort: "medium".into(),
+        usage_pct: &pct,
+    };
     run_item(&mut r)
+}
+
+/// Every run line the log holds, oldest first.
+fn runs(f: &Fixture) -> Vec<runlog::RunRecord> {
+    runlog::read(&f.settings.home)
+        .into_iter()
+        .filter_map(|e| match e {
+            runlog::Entry::Run(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one run line, checked as a whole line.
+fn one_run(f: &Fixture, item: &str, outcome: &str, reason: &str) -> runlog::RunRecord {
+    let all = runs(f);
+    assert_eq!(all.len(), 1, "{all:?}");
+    let r = all.into_iter().next().unwrap();
+    check_line(&r, item, outcome, reason);
+    r
+}
+
+fn check_line(r: &runlog::RunRecord, item: &str, outcome: &str, reason: &str) {
+    assert_eq!((r.v, r.project.as_str(), r.item.as_str()), (1, "demo", item));
+    assert!(!r.run_id.is_empty());
+    assert!(r.started_at > 0 && r.started_at <= r.at, "{r:?}");
+    assert!(r.attempt >= 1);
+    assert_eq!((r.model.as_str(), r.effort.as_str()), ("sonnet", "medium"));
+    assert!(r.phase_ms.contains_key("sync"), "{:?}", r.phase_ms);
+    assert_eq!((r.outcome.as_str(), r.reason.as_str()), (outcome, reason), "{r:?}");
+    assert_eq!(r.usage_end, pct());
 }
 
 fn main_file(f: &Fixture, name: &str) -> String {
@@ -101,6 +151,20 @@ fn done_merges_one_commit_with_bookkeeping_and_pushes() {
     assert_eq!(remote, git(&f.project, &["rev-parse", "main"]).unwrap());
     assert!(!branch_exists(&f.project, "baton/d1"));
     assert!(!worktree_root(&f.project).join("d1").exists());
+    // The run log: one full line.
+    let rec = one_run(&f, "D1", "done", "done");
+    assert_eq!(rec.usage_start, pct());
+    for phase in ["agent", "verify", "publish"] {
+        assert!(rec.phase_ms.contains_key(phase), "{phase}: {:?}", rec.phase_ms);
+    }
+    assert_eq!(rec.files_changed, Some(1));
+    assert_eq!(rec.insertions, Some(1));
+    assert_eq!(rec.deletions, Some(0));
+    assert_eq!(rec.commit, Some(git(&f.project, &["rev-parse", "main"]).unwrap()));
+    assert_eq!(rec.rebase_rounds, 1);
+    assert_eq!(rec.verdict.as_deref(), Some("done"));
+    assert_eq!(rec.detail, "");
+    assert_eq!(rec.cost_usd, None, "the fake agent reports no cost");
 }
 
 #[test]
@@ -108,6 +172,8 @@ fn needs_input_parks_the_branch_and_asks_in_the_backlog() {
     let f = fixture(Some("true"), agent("echo draft > draft.txt", &verdict_line("needs_input", "", "Which colour?")));
     let out = run(&f, "D2").unwrap();
     assert_eq!(out, Outcome::NeedsInput { question: "Which colour?".into() });
+    let rec = one_run(&f, "D2", "needs_input", "agent_asked");
+    assert_eq!((rec.detail.as_str(), rec.verdict.as_deref()), ("Which colour?", Some("needs_input")));
     let backlog = main_file(&f, "backlog.md");
     assert!(backlog.contains("## Needs input\n\n- [ ] **D2** `bug` Second item.\n  - Question: Which colour?\n\n## Parked"), "{backlog}");
     assert!(main_file(&f, "concept.md").contains("version: 1.0 (build 2)\n"), "the backlog commit counts too");
@@ -147,6 +213,9 @@ fn red_verify_goes_to_needs_input() {
     let Outcome::NeedsInput { question } = out else { panic!("{out:?}") };
     assert!(question.starts_with("Verify failed"), "{question}");
     assert!(question.contains("nope"));
+    let rec = one_run(&f, "D1", "needs_input", "verify_failed");
+    assert!(rec.detail.starts_with("Verify failed"), "{}", rec.detail);
+    assert!(rec.phase_ms.contains_key("verify") && !rec.phase_ms.contains_key("publish"));
     assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "2", "only the backlog commit");
 }
 
@@ -155,6 +224,7 @@ fn touching_the_checks_is_not_merged() {
     let f = fixture(Some("true"), agent("echo more >> AGENTS.md", &verdict_line("done", "x", "")));
     let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
     assert!(question.contains("touches the checks: AGENTS.md"), "{question}");
+    one_run(&f, "D1", "needs_input", "guard");
 }
 
 #[test]
@@ -169,6 +239,8 @@ fn a_dirty_folder_blocks_the_merge_until_it_is_clean() {
     fs::write(f.project.join("hello.txt"), "mine\n").unwrap(); // untracked, in the way
     let out = run(&f, "D1").unwrap();
     assert!(matches!(out, Outcome::Blocked { .. }), "{out:?}");
+    let rec = one_run(&f, "D1", "blocked", "blocked");
+    assert!(rec.detail.starts_with("Merged work is waiting"), "{}", rec.detail);
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "mine\n", "never overwritten");
     fs::remove_file(f.project.join("hello.txt")).unwrap();
     let out = retry_blocked(&f.project, "D1").unwrap();
@@ -220,6 +292,8 @@ fn usage_limit_requeues_instead_of_asking() {
     let f = fixture(Some("true"), format!("cat >/dev/null; printf '%s\\n' {}; exit 1", shell_quote(line)));
     let out = run(&f, "D1").unwrap();
     assert_eq!(out, Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: Some(1800000000) });
+    let rec = one_run(&f, "D1", "interrupted", "usage_limit");
+    assert_eq!(rec.detail, "usage limit");
     assert!(main_file(&f, "backlog.md").contains("**D1**"));
 }
 
@@ -249,12 +323,14 @@ fn a_crash_is_retried_once_then_asks() {
     let f = fixture(Some("true"), "cat >/dev/null; exit 3".into());
     let out = run(&f, "D1").unwrap();
     assert!(matches!(out, Outcome::Interrupted { limited: false, .. }), "{out:?}");
-    let mut progress = |_: &str, _: &str| {};
-    let mut usage = |_: &serde_json::Value| {};
-    let stop = || false;
-    let mut r = ItemRun { settings: &f.settings, project: &f.project, id: "D1", attempt: 2, stop: &stop, progress: &mut progress, usage: &mut usage };
-    let Outcome::NeedsInput { question } = run_item(&mut r).unwrap() else { panic!() };
+    let Outcome::NeedsInput { question } = run_with(&f, "D1", 2, &|| false).unwrap() else { panic!() };
     assert!(question.contains("failed twice"), "{question}");
+    let all = runs(&f);
+    assert_eq!(all.len(), 2, "{all:?}");
+    check_line(&all[0], "D1", "interrupted", "no_verdict");
+    check_line(&all[1], "D1", "needs_input", "no_verdict");
+    assert_eq!((all[0].attempt, all[1].attempt), (1, 2));
+    assert!(all[1].detail.contains("failed twice"));
 }
 
 #[test]
@@ -265,6 +341,111 @@ fn a_stall_is_killed() {
     let out = run(&f, "D1").unwrap();
     assert!(matches!(out, Outcome::Interrupted { .. }), "{out:?}");
     assert!(start.elapsed() < Duration::from_secs(10));
+    let rec = one_run(&f, "D1", "interrupted", "crash");
+    assert!(rec.detail.starts_with("stalled"), "{}", rec.detail);
+}
+
+#[test]
+fn a_stop_is_logged_as_stopped() {
+    let f = fixture(Some("true"), "cat >/dev/null; sleep 30".into());
+    let out = run_with(&f, "D1", 1, &|| true).unwrap();
+    assert_eq!(out, Outcome::Interrupted { reason: "stopped".into(), limited: false, resets_at: None });
+    one_run(&f, "D1", "interrupted", "stopped");
+}
+
+#[test]
+fn an_error_is_logged_as_a_crash() {
+    let f = fixture(Some("true"), agent("true", &verdict_line("done", "x", "")));
+    let err = run(&f, "D9").unwrap_err();
+    let rec = one_run(&f, "D9", "error", "crash");
+    assert_eq!(rec.detail, err);
+    assert!(rec.detail.contains("not in backlog.md"), "{}", rec.detail);
+}
+
+#[test]
+fn a_failed_install_is_logged() {
+    let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "x", "")));
+    // An invalid lockfile on main makes `npm ci` fail.
+    fs::write(f.project.join("package-lock.json"), "not json").unwrap();
+    sh(&f.project, "git add -A && git commit -qm lock");
+    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    assert!(question.starts_with("Install failed"), "{question}");
+    let rec = one_run(&f, "D1", "needs_input", "install_failed");
+    assert!(rec.phase_ms.contains_key("install") && !rec.phase_ms.contains_key("agent"));
+}
+
+#[test]
+fn a_conflict_with_main_is_logged() {
+    // The agent writes hello.txt and so does a commit on the user's main meanwhile.
+    let body = "echo mine > hello.txt; cd ../../../../demo && echo other > hello.txt && git add hello.txt && git -c user.name=O -c user.email=o@e commit -qm other";
+    let f = fixture(Some("true"), agent(body, &verdict_line("done", "x", "")));
+    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    assert!(question.contains("conflicts"), "{question}");
+    one_run(&f, "D1", "needs_input", "conflict");
+}
+
+#[test]
+fn done_with_no_change_is_logged() {
+    let f = fixture(Some("true"), agent("true", &verdict_line("done", "x", "")));
+    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    assert!(question.contains("changed nothing"), "{question}");
+    let rec = one_run(&f, "D1", "needs_input", "no_change");
+    assert_eq!(rec.files_changed, Some(0));
+}
+
+#[test]
+fn main_that_keeps_moving_is_logged() {
+    // Every verify commits to the user's main, so publishing never finds it where it was.
+    let verify = "cd ../../../../demo && echo $(date +%s%N) > y.txt && git add y.txt && git -c user.name=O -c user.email=o@e commit -qm y";
+    let f = fixture(Some(verify), agent("echo hi > hello.txt", &verdict_line("done", "x", "")));
+    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    assert!(question.contains("kept moving"), "{question}");
+    let rec = one_run(&f, "D1", "needs_input", "main_moved");
+    assert_eq!(rec.rebase_rounds, 3);
+}
+
+#[test]
+fn a_plain_panic_still_writes_the_line() {
+    let f = fixture(Some("true"), agent("true", &verdict_line("done", "x", "")));
+    let rec = Recorder {
+        home: f.settings.home.clone(),
+        rec: runlog::RunRecord { v: 1, project: "demo".into(), item: "D1".into(), ..Default::default() },
+        phase: None,
+        written: false,
+    };
+    drop(rec);
+    let all = runs(&f);
+    assert_eq!((all[0].outcome.as_str(), all[0].reason.as_str(), all[0].detail.as_str()), ("error", "crash", "panicked"));
+}
+
+#[test]
+fn the_stream_gives_the_run_its_numbers() {
+    let mut out = AgentResult::default();
+    let mut usage = |_: &serde_json::Value| {};
+    let lines = [
+        r#"{"type":"system","subtype":"init","model":"claude-opus-5-5"}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Edit"}}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","name":"Edit","input":{}}]}}"#,
+        r#"{"type":"result","subtype":"error_max_turns","is_error":true,"total_cost_usd":0.25,"num_turns":7,"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":40},"permission_denials":[{"tool_name":"Bash"},{"tool_name":"Bash"}]}"#,
+    ];
+    for l in lines {
+        read_event(l, &mut out, &mut usage);
+    }
+    let st = out.stats;
+    assert_eq!(st.model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(st.tool_calls, 1, "only the assistant line counts");
+    assert_eq!((st.cost_usd, st.turns), (Some(0.25), Some(7)));
+    assert_eq!((st.input_tokens, st.output_tokens, st.cache_read_tokens, st.cache_creation_tokens), (Some(10), Some(20), Some(30), Some(40)));
+    assert_eq!(st.denied, 2);
+    assert!(out.problem.is_some(), "a failed run keeps its cost and is still a problem");
+}
+
+#[test]
+fn reads_git_shortstat() {
+    assert_eq!(parse_shortstat(" 2 files changed, 3 insertions(+), 1 deletion(-)"), (2, 3, 1));
+    assert_eq!(parse_shortstat(" 1 file changed, 1 insertion(+)"), (1, 1, 0));
+    assert_eq!(parse_shortstat(" 1 file changed, 4 deletions(-)"), (1, 0, 4));
+    assert_eq!(parse_shortstat(""), (0, 0, 0));
 }
 
 #[test]
@@ -302,6 +483,11 @@ fn real_agent_lands_a_card() {
     eprintln!("{}", main_file(&f, "changelog.md"));
     assert!(matches!(out, Outcome::Done { pushed: true, .. }), "{out:?}");
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap().trim(), "hi");
+    // A real run writes a full line: the agent's own numbers included.
+    let rec = one_run(&f, "D1", "done", "done");
+    eprintln!("{}", serde_json::to_string(&rec).unwrap());
+    assert!(rec.agent_model.is_some() && rec.cost_usd.is_some() && rec.turns.is_some() && rec.output_tokens.is_some(), "{rec:?}");
+    assert!(rec.tool_calls > 0, "{rec:?}");
 }
 
 #[test]

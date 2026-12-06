@@ -8,6 +8,7 @@
 //! (docs/runner-design.md, sections 1–3).
 
 use crate::bookkeeping;
+use crate::runlog;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -401,6 +402,20 @@ pub struct Verdict {
     pub options: Vec<String>,
 }
 
+/// What the agent's stream reports about the run, for the run log.
+#[derive(Debug, Default, Clone)]
+pub struct AgentStats {
+    pub model: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub turns: Option<u32>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_creation_tokens: Option<u64>,
+    pub tool_calls: u32,
+    pub denied: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct AgentResult {
     pub verdict: Option<Verdict>,
@@ -409,6 +424,7 @@ pub struct AgentResult {
     /// A usage-limit rejection: requeue, don't ask.
     pub limited: bool,
     pub resets_at: Option<i64>,
+    pub stats: AgentStats,
 }
 
 /// Read one stream-json event line into what the runner cares about.
@@ -448,6 +464,14 @@ pub fn activity(line: &str) -> Option<String> {
 pub fn read_event(line: &str, out: &mut AgentResult, usage: &mut dyn FnMut(&serde_json::Value)) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
     match v["type"].as_str() {
+        Some("system") if v["subtype"].as_str() == Some("init") => {
+            out.stats.model = v["model"].as_str().map(str::to_string);
+        }
+        Some("assistant") => {
+            // Each tool call appears exactly once as a `tool_use` block of an assistant line.
+            let calls = v["message"]["content"].as_array().map(|c| c.iter().filter(|b| b["type"] == "tool_use").count()).unwrap_or(0);
+            out.stats.tool_calls += calls as u32;
+        }
         Some("rate_limit_event") => {
             usage(&v);
             let info = if v["rate_limit_info"].is_object() { &v["rate_limit_info"] } else { &v };
@@ -459,6 +483,15 @@ pub fn read_event(line: &str, out: &mut AgentResult, usage: &mut dyn FnMut(&serd
         Some("result") => {
             let subtype = v["subtype"].as_str().unwrap_or("");
             let text = v["result"].as_str().unwrap_or("");
+            // Read before the error return below, so a failed run keeps its cost.
+            let st = &mut out.stats;
+            st.cost_usd = v["total_cost_usd"].as_f64();
+            st.turns = v["num_turns"].as_u64().map(|n| n as u32);
+            st.input_tokens = v["usage"]["input_tokens"].as_u64();
+            st.output_tokens = v["usage"]["output_tokens"].as_u64();
+            st.cache_read_tokens = v["usage"]["cache_read_input_tokens"].as_u64();
+            st.cache_creation_tokens = v["usage"]["cache_creation_input_tokens"].as_u64();
+            st.denied = v["permission_denials"].as_array().map(|a| a.len() as u32).unwrap_or(0);
             if text.contains("hit your session limit") || text.contains("hit your weekly limit") || text.contains("usage limit") {
                 out.limited = true;
             }
@@ -669,6 +702,11 @@ pub struct ItemRun<'a> {
     pub stop: &'a dyn Fn() -> bool,
     pub progress: Progress<'a>,
     pub usage: &'a mut dyn FnMut(&serde_json::Value),
+    /// The item's model and effort, as set for this run (for the run log).
+    pub model: String,
+    pub effort: String,
+    /// The usage windows now, in percent (for the run log).
+    pub usage_pct: &'a dyn Fn() -> runlog::UsagePct,
 }
 
 struct Paths {
@@ -852,47 +890,183 @@ fn commit_in_ops(project: &Path, message: &str, edit: &impl Fn(&str) -> Result<S
     Err("main kept moving; backlog not updated".into())
 }
 
-/// Run one backlog item, end to end.
+/// Builds the one run-log record of a run: the fields as the run learns them,
+/// and the time spent in each phase. Written exactly once, even on a panic.
+struct Recorder {
+    home: PathBuf,
+    rec: runlog::RunRecord,
+    phase: Option<(String, Instant)>,
+    written: bool,
+}
+
+impl Recorder {
+    /// Start timing `phase`; the one before it stops. The same phase twice in a row keeps counting.
+    fn enter(&mut self, phase: &str) {
+        if self.phase.as_ref().is_some_and(|(p, _)| p == phase) {
+            return;
+        }
+        self.close();
+        self.phase = Some((phase.to_string(), Instant::now()));
+    }
+
+    /// Add the open phase's time to the total and stop it.
+    fn close(&mut self) {
+        if let Some((name, since)) = self.phase.take() {
+            *self.rec.phase_ms.entry(name).or_insert(0) += since.elapsed().as_millis() as u64;
+        }
+    }
+
+    fn write(&mut self) {
+        if !self.written {
+            self.written = true;
+            self.rec.at = runlog::now();
+            runlog::append(&self.home, &runlog::Entry::Run(self.rec.clone()));
+        }
+    }
+}
+
+impl Drop for Recorder {
+    /// A panic skipped the normal end: the run still gets its line.
+    fn drop(&mut self) {
+        if !self.written {
+            self.close();
+            self.rec.outcome = "error".into();
+            self.rec.reason = "crash".into();
+            self.rec.detail = "panicked".into();
+            self.write();
+        }
+    }
+}
+
+/// Phase change and progress for the UI, in one call.
+fn say(r: &mut ItemRun, rec: &mut Recorder, phase: &str, detail: &str) {
+    rec.enter(phase);
+    (r.progress)(phase, detail);
+}
+
+/// Files, insertions and deletions from `git diff --shortstat`
+/// ("2 files changed, 3 insertions(+), 1 deletion(-)"); a missing part is 0.
+fn parse_shortstat(out: &str) -> (u32, u32, u32) {
+    let (mut files, mut ins, mut del) = (0, 0, 0);
+    for part in out.split(',') {
+        let n = part.split_whitespace().next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+        if part.contains("file") {
+            files = n;
+        } else if part.contains("insertion") {
+            ins = n;
+        } else if part.contains("deletion") {
+            del = n;
+        }
+    }
+    (files, ins, del)
+}
+
+/// What the item's worktree holds beyond `main`: (files, insertions, deletions).
+fn work_size(worktree: &Path) -> Option<(u32, u32, u32)> {
+    git(worktree, &["add", "-A"]).ok()?;
+    let base = git(worktree, &["merge-base", "main", "HEAD"]).ok()?;
+    let out = git(worktree, &["diff", "--cached", "--shortstat", &base]).ok()?;
+    Some(parse_shortstat(&out))
+}
+
+/// Run one backlog item, end to end. One line goes to the run log whatever happens.
 pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
+    let rec = runlog::RunRecord {
+        v: runlog::V,
+        project: project_name(r.project),
+        item: r.id.to_string(),
+        run_id: new_run_id(),
+        started_at: runlog::now(),
+        attempt: r.attempt,
+        model: r.model.clone(),
+        effort: r.effort.clone(),
+        usage_start: (r.usage_pct)(),
+        ..Default::default()
+    };
+    let mut rec = Recorder { home: r.settings.home.clone(), rec, phase: None, written: false };
+    let result = run_item_inner(r, &mut rec);
+    rec.close();
+    rec.rec.usage_end = (r.usage_pct)();
+    match &result {
+        Ok((outcome, reason)) => {
+            rec.rec.reason = reason.to_string();
+            let (name, detail) = match outcome {
+                Outcome::Done { commit, .. } => {
+                    rec.rec.commit = Some(commit.clone());
+                    ("done", String::new())
+                }
+                Outcome::NeedsInput { question } => ("needs_input", question.clone()),
+                Outcome::Interrupted { reason, .. } => ("interrupted", reason.clone()),
+                Outcome::Blocked { message } => ("blocked", message.clone()),
+            };
+            rec.rec.outcome = name.into();
+            rec.rec.detail = runlog::truncate(&detail, 500);
+        }
+        Err(e) => {
+            rec.rec.outcome = "error".into();
+            rec.rec.reason = if (r.stop)() { "stopped" } else { "crash" }.into();
+            rec.rec.detail = runlog::truncate(e, 500);
+        }
+    }
+    rec.write();
+    result.map(|(outcome, _)| outcome)
+}
+
+/// The run itself; each return carries its reason code for the run log.
+fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'static str), String> {
     let s = r.settings;
     let project = r.project;
     let id = r.id;
-    let run_id = new_run_id();
+    let run_id = rec.rec.run_id.clone();
     let p = paths(s, project, id, &run_id);
     fs::create_dir_all(&p.run_dir).map_err(|e| e.to_string())?;
-    let say = |r: &mut ItemRun, phase: &str, detail: &str| (r.progress)(phase, detail);
 
     let verify = verify_command(project).ok_or("AGENTS.md on main has no `Verify:` line")?;
-    say(r, "sync", "");
+    say(r, rec, "sync", "");
     sync_from_origin(project)?;
     let main_src = main_backlog(project)?;
     let item = bookkeeping::find_item(&main_src, id).ok_or(format!("{id} is not in backlog.md on main"))?;
 
-    say(r, "worktree", &p.worktree.to_string_lossy());
+    say(r, rec, "worktree", &p.worktree.to_string_lossy());
     ensure_worktree(project, &p)?;
     let install_log = p.run_dir.join("install.log");
     if let Some(cmd) = install_command(&p.worktree) {
-        say(r, "install", cmd);
+        say(r, rec, "install", cmd);
         if let Err(e) = sh_logged(s, &p.worktree, cmd, &install_log, s.install_timeout) {
-            return to_needs_input(project, &p, id, &format!("Install failed: {e}. {}", tail(&install_log, 5)));
+            return to_needs_input(project, &p, id, &format!("Install failed: {e}. {}", tail(&install_log, 5))).map(|o| (o, "install_failed"));
         }
     }
 
     let prompt = prompt_for(&item, &verify, r.attempt, &earlier_work(&p.worktree));
     let _ = fs::write(p.run_dir.join("prompt.md"), &prompt);
-    say(r, "agent", "");
+    say(r, rec, "agent", "");
     let result = run_agent(s, &p.worktree, &prompt, &p.run_dir.join("events.ndjson"), r.stop, r.usage, &mut *r.progress);
     let result = match result {
         Ok(res) => res,
         Err(why) => {
             park(project, &p, id);
-            return Ok(Outcome::Interrupted { reason: why, limited: false, resets_at: None });
+            let reason = if why == "stopped" { "stopped" } else { "crash" };
+            return Ok((Outcome::Interrupted { reason: why, limited: false, resets_at: None }, reason));
         }
     };
+    let st = &result.stats;
+    let record = &mut rec.rec;
+    record.agent_model = st.model.clone();
+    record.cost_usd = st.cost_usd;
+    record.turns = st.turns;
+    record.input_tokens = st.input_tokens;
+    record.output_tokens = st.output_tokens;
+    record.cache_read_tokens = st.cache_read_tokens;
+    record.cache_creation_tokens = st.cache_creation_tokens;
+    record.tool_calls = st.tool_calls;
+    record.denied = st.denied;
+    if let Some((files, ins, del)) = work_size(&p.worktree) {
+        (record.files_changed, record.insertions, record.deletions) = (Some(files), Some(ins), Some(del));
+    }
     let _ = fs::write(p.run_dir.join("verdict.json"), serde_json::to_string_pretty(&result.verdict).unwrap_or_default());
     if result.limited {
         park(project, &p, id);
-        return Ok(Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: result.resets_at });
+        return Ok((Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: result.resets_at }, "usage_limit"));
     }
     let verdict = match (result.verdict, result.problem) {
         (Some(v), _) => v,
@@ -900,11 +1074,12 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
             let why = problem.unwrap_or_else(|| "run ended without a verdict".into());
             if r.attempt < 2 {
                 park(project, &p, id);
-                return Ok(Outcome::Interrupted { reason: why, limited: false, resets_at: None });
+                return Ok((Outcome::Interrupted { reason: why, limited: false, resets_at: None }, "no_verdict"));
             }
-            return to_needs_input(project, &p, id, &format!("The run failed twice: {why}"));
+            return to_needs_input(project, &p, id, &format!("The run failed twice: {why}")).map(|o| (o, "no_verdict"));
         }
     };
+    rec.rec.verdict = Some(verdict.status.clone());
     match verdict.status.as_str() {
         "done" => {}
         "needs_input" => {
@@ -912,11 +1087,11 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
             if !verdict.options.is_empty() {
                 q.push_str(&format!(" Options: {}.", verdict.options.join(" / ")));
             }
-            return to_needs_input(project, &p, id, &q);
+            return to_needs_input(project, &p, id, &q).map(|o| (o, "agent_asked"));
         }
         _ => {
             let why = if verdict.question.is_empty() { verdict.summary.clone() } else { verdict.question.clone() };
-            return to_needs_input(project, &p, id, &format!("The agent could not finish: {why}"));
+            return to_needs_input(project, &p, id, &format!("The agent could not finish: {why}")).map(|o| (o, "agent_asked"));
         }
     }
 
@@ -927,11 +1102,12 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
     let _landing = match land.try_lock() {
         Ok(g) => g,
         Err(_) => {
-            say(r, "commit", "waiting for another item to land");
+            rec.enter("wait");
+            (r.progress)("commit", "waiting for another item to land");
             land.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
         }
     };
-    say(r, "commit", "");
+    say(r, rec, "commit", "");
     commit_all(&p.worktree, &format!("{id}: work (Baton)"))?;
     let summary = verdict.summary.trim().replace('\n', " ");
     let summary = if summary.is_empty() { item.text.clone() } else { summary };
@@ -939,11 +1115,12 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
     let mut installed_at = git(&p.worktree, &["rev-parse", "HEAD"])?;
 
     for round in 0..3 {
+        rec.rec.rebase_rounds = round + 1;
         let main = git(project, &["rev-parse", "refs/heads/main"])?;
         let base = git(&p.worktree, &["merge-base", "main", "HEAD"])?;
         let head = git(&p.worktree, &["rev-parse", "HEAD"])?;
         if base == head {
-            return to_needs_input(project, &p, id, "The agent said done but changed nothing.");
+            return to_needs_input(project, &p, id, "The agent said done but changed nothing.").map(|o| (o, "no_change"));
         }
         // Squash onto the merge base, then rebase onto current main.
         git(&p.worktree, &["reset", "--quiet", "--soft", &base])?;
@@ -951,14 +1128,14 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
         let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
         args.extend(["commit", "--quiet", "--no-verify", "-m", &message]);
         git(&p.worktree, &args)?;
-        say(r, "rebase", "");
+        say(r, rec, "rebase", "");
         if git(&p.worktree, &["rebase", "--quiet", &main]).is_err() {
             let _ = git(&p.worktree, &["rebase", "--abort"]);
-            return to_needs_input(project, &p, id, "The work conflicts with newer changes on main.");
+            return to_needs_input(project, &p, id, "The work conflicts with newer changes on main.").map(|o| (o, "conflict"));
         }
 
         // Bookkeeping, as a second commit: the changelog line names the work commit's hash.
-        say(r, "bookkeeping", "");
+        say(r, rec, "bookkeeping", "");
         let work = git(&p.worktree, &["rev-parse", "HEAD"])?;
         let short = git(&p.worktree, &["rev-parse", "--short", "HEAD"])?;
         let backlog_path = p.worktree.join("backlog.md");
@@ -996,7 +1173,7 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
             .collect();
         let pkg = git(&p.worktree, &["diff", "-U1000", "main", "HEAD", "--", "package.json"]).unwrap_or_default();
         if let Some(why) = guard(&changed, &pkg) {
-            return to_needs_input(project, &p, id, &format!("{why}. Merge it by hand if that is intended."));
+            return to_needs_input(project, &p, id, &format!("{why}. Merge it by hand if that is intended.")).map(|o| (o, "guard"));
         }
 
         // Verify the exact tree that lands.
@@ -1005,48 +1182,48 @@ pub fn run_item(r: &mut ItemRun) -> Result<Outcome, String> {
             .unwrap_or(true);
         if lock_changed {
             if let Some(cmd) = install_command(&p.worktree) {
-                say(r, "install", cmd);
+                say(r, rec, "install", cmd);
                 if let Err(e) = sh_logged(s, &p.worktree, cmd, &install_log, s.install_timeout) {
-                    return to_needs_input(project, &p, id, &format!("Install failed: {e}"));
+                    return to_needs_input(project, &p, id, &format!("Install failed: {e}")).map(|o| (o, "install_failed"));
                 }
             }
         }
         installed_at = git(&p.worktree, &["rev-parse", "HEAD"])?;
-        say(r, "verify", &verify);
+        say(r, rec, "verify", &verify);
         let verify_log = p.run_dir.join("verify.log");
         let _ = fs::remove_file(&verify_log);
         if let Err(e) = sh_logged(s, &p.worktree, &verify, &verify_log, s.verify_timeout) {
-            return to_needs_input(project, &p, id, &format!("Verify failed ({e}): {}", tail(&verify_log, 8).replace('\n', " ⏎ ")));
+            return to_needs_input(project, &p, id, &format!("Verify failed ({e}): {}", tail(&verify_log, 8).replace('\n', " ⏎ "))).map(|o| (o, "verify_failed"));
         }
 
         // Publish under the lock.
-        say(r, "publish", "");
+        say(r, rec, "publish", "");
         let commit = git(&p.worktree, &["rev-parse", "HEAD"])?;
         let published = with_repo_lock(project, || Ok(publish(project, &main, &commit)))?;
         match published {
             Ok(()) => {
-                say(r, "push", "");
+                say(r, rec, "push", "");
                 let (pushed, push_error) = match push(project) {
                     Ok(pushed) => (pushed, None),
                     Err(e) => (false, Some(e)),
                 };
                 remove_worktree(project, &p, true);
-                return Ok(Outcome::Done { commit, pushed, push_error });
+                return Ok((Outcome::Done { commit, pushed, push_error }, "done"));
             }
             Err(PublishError::Moved) => {
-                say(r, "rebase", &format!("main moved, round {}", round + 2));
+                say(r, rec, "rebase", &format!("main moved, round {}", round + 2));
                 // Drop the bookkeeping commit so the next round redoes it on the new main.
                 git(&p.worktree, &["reset", "--quiet", "--hard", &work])?;
                 continue;
             }
             Err(PublishError::Blocked(m)) => {
                 // Keep the worktree and branch: the commit is ready and waits.
-                return Ok(Outcome::Blocked { message: format!("Merged work is waiting: {m}") });
+                return Ok((Outcome::Blocked { message: format!("Merged work is waiting: {m}") }, "blocked"));
             }
             Err(PublishError::Other(m)) => return Err(m),
         }
     }
-    to_needs_input(project, &p, id, "main kept moving while this was being merged.")
+    to_needs_input(project, &p, id, "main kept moving while this was being merged.").map(|o| (o, "main_moved"))
 }
 
 /// Retry publishing a commit that was blocked by the user's folder.
