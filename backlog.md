@@ -11,6 +11,8 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 - [ ] **V1** `feat` Show version and build in the app
   Show "Baton 0.1 (build N)" in its About box (the bracketed number there is the build number, not a copy of the version). The version is `MAJOR.MINOR` from `concept.md` (manifests get `MAJOR.MINOR.0`); the build number is `git rev-list --count main`, computed at build time and never stored (`_process/develop.md` section 6).
+- [ ] **V2** `feat` Raise the version when a milestone ends
+  When the last item of a milestone in a project's backlog is done, Baton raises that project's version by 0.1 (`version:` in concept.md, and the manifest's `MAJOR.MINOR.0`), tags the repo, adds a changelog line for the milestone and removes it from Milestones. 1.0 and major steps stay Amit's call (`_process/develop.md` section 3).
 
 ### Design pass
 Work in this order: D1 decides what the rest fixes, and D5 polishes only what is final. Skills are in `~/Personal/SharedContext/Skills/`.

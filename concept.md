@@ -3,7 +3,7 @@ name: Baton
 status: develop
 kind: tool
 version: 0.1 (build 107)
-open: 1
+open: 2
 track: personal
 platform: macos
 interest: Run my develop projects from one app instead of opening a Claude Code session each time
