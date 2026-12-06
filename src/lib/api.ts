@@ -9,8 +9,6 @@ export interface Project {
   name: string;
   folder: string;
   path: string;
-  kind: string | null;
-  phase: string | null;
   version: string | null;
   next: string | null;
   open: string | null;

@@ -7,8 +7,6 @@ const p = (name: string, o: Partial<Project> = {}): Project => ({
   name,
   folder: name.toLowerCase(),
   path: `/${name}`,
-  kind: null,
-  phase: null,
   version: null,
   next: null,
   open: null,

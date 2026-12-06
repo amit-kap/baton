@@ -31,8 +31,6 @@ pub struct Project {
     pub name: String,
     pub folder: String,
     pub path: String,
-    pub kind: Option<String>,
-    pub phase: Option<String>,
     pub version: Option<String>,
     pub next: Option<String>,
     pub open: Option<String>,
@@ -176,8 +174,6 @@ pub fn find_projects_with_list(root: &Path, home: &Path) -> Result<Vec<Project>,
             name: field("name").unwrap_or(folder.clone()),
             folder,
             path: a.clone(),
-            kind: field("kind"),
-            phase: field("phase"),
             version: field("version"),
             next: field("next"),
             open: field("open"),
@@ -286,8 +282,6 @@ pub fn find_projects(root: &Path) -> Result<Vec<Project>, String> {
             name,
             folder,
             path: path.to_string_lossy().to_string(),
-            kind: field("kind"),
-            phase: field("phase"),
             version: field("version"),
             next: field("next"),
             open: field("open"),
@@ -682,7 +676,7 @@ mod tests {
         let mk = |folder: &str, status: &str| {
             let d = root.path().join(folder);
             fs::create_dir_all(&d).unwrap();
-            fs::write(d.join("concept.md"), format!("---\nname: {folder}\nstatus: {status}\nkind: tool\nversion:\nopen: 3\n---\n")).unwrap();
+            fs::write(d.join("concept.md"), format!("---\nname: {folder}\nstatus: {status}\nversion:\nopen: 3\n---\n")).unwrap();
         };
         mk("alpha", "develop");
         mk("beta", "research");
@@ -690,10 +684,8 @@ mod tests {
         let found = find_projects(root.path()).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].folder, "alpha");
-        assert_eq!(found[0].kind.as_deref(), Some("tool"));
         assert_eq!(found[0].open.as_deref(), Some("3"));
         assert_eq!(found[0].version, None);
-        assert_eq!(found[0].phase, None);
     }
 
     #[test]
@@ -774,7 +766,6 @@ mod tests {
         let l = find_projects_with_list(&root, &home).unwrap();
         assert_eq!(l.iter().map(|p| (p.name.as_str(), p.added)).collect::<Vec<_>>(), vec![("Alpha", false), ("Zed", true)]);
         assert_eq!(l[1].folder, "Zed");
-        assert_eq!(l[1].kind, None);
         assert!(l[1].backlog_changed.is_some());
         // find_projects stays pure.
         assert_eq!(find_projects(&root).unwrap().len(), 1);
