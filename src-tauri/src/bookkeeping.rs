@@ -310,6 +310,61 @@ pub fn find_item(src: &str, id: &str) -> Option<Item> {
     None
 }
 
+/// The section an item sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Inbox,
+    Open,
+    Wip,
+    NeedsInput,
+    Parked,
+    Other,
+}
+
+/// The item with this ID in any known section, and which one.
+pub fn where_is(src: &str, id: &str) -> Option<(Place, Item)> {
+    let d = Doc::new(src);
+    for s in d.sections.iter().filter(|s| s.kind.is_some()) {
+        for e in d.items_in(s) {
+            if e.parsed.id.as_deref().is_some_and(|eid| same_id(eid, id)) {
+                let place = match s.kind {
+                    Some(0) => Place::Inbox,
+                    Some(K_OPEN) => Place::Open,
+                    Some(K_WIP) => Place::Wip,
+                    Some(K_NEEDS) => Place::NeedsInput,
+                    Some(4) => Place::Parked,
+                    _ => Place::Other,
+                };
+                return Some((place, d.make_item(s, &e)));
+            }
+        }
+    }
+    None
+}
+
+/// The text of the last `- Question:` continuation line of an item ("" if none).
+pub fn last_question(item: &Item) -> String {
+    item.extra
+        .iter()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("- Question:").map(|q| q.trim().to_string()))
+        .unwrap_or_default()
+}
+
+/// The items with an ID in Needs input, each with its last question, in file order.
+pub fn needs_input_items(src: &str) -> Vec<(String, String)> {
+    let d = Doc::new(src);
+    let Some(s) = d.section_of(K_NEEDS) else { return Vec::new() };
+    d.items_in(s)
+        .iter()
+        .filter(|e| e.parsed.id.is_some())
+        .map(|e| {
+            let it = d.make_item(s, e);
+            (it.id.clone(), last_question(&it))
+        })
+        .collect()
+}
+
 /// The first item with an ID in Open items, in file order (any group),
 /// skipping the IDs in `busy` (items already in flight).
 pub fn first_open_item(src: &str, busy: &[String]) -> Option<Item> {
@@ -604,6 +659,26 @@ mod tests {
         let b = find_item(src, "A2").unwrap();
         assert_eq!(b.item_type, None);
         assert_eq!(b.text, "two");
+    }
+
+    #[test]
+    fn where_is_finds_every_section() {
+        let src = "## Inbox\n- [ ] **I1** a\n## Open items\n- [ ] **O1** b\n## In progress\n- [ ] **W1** c\n## Needs input\n- [ ] **N1** d\n  - Question: q1\n  - Question: q2 \n## Parked\n- [ ] **P1** e\n## Milestones\n- **M1** f\n";
+        let at = |id: &str| where_is(src, id).map(|(p, _)| p);
+        assert_eq!(at("i1"), Some(Place::Inbox));
+        assert_eq!(at("O1"), Some(Place::Open));
+        assert_eq!(at("W1"), Some(Place::Wip));
+        assert_eq!(at("N1"), Some(Place::NeedsInput));
+        assert_eq!(at("P1"), Some(Place::Parked));
+        assert_eq!(at("M1"), Some(Place::Other));
+        assert_eq!(at("Z9"), None);
+    }
+
+    #[test]
+    fn needs_input_items_have_their_last_question() {
+        let src = "## Open items\n- [ ] **O1** b\n## Needs input\n- [ ] **N1** d\n  - Question: q1\n  - Question: q2 \n- [ ] **N2** e\n- note\n";
+        assert_eq!(needs_input_items(src), vec![("N1".to_string(), "q2".to_string()), ("N2".to_string(), String::new())]);
+        assert!(needs_input_items("## Open items\n- [ ] **O1** b\n").is_empty());
     }
 
     #[test]

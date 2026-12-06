@@ -3,6 +3,7 @@
 //! project action (start, pause, hold, crash recovery). Logging never
 //! breaks a run: write errors are ignored and bad lines are skipped on read.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -110,22 +111,34 @@ pub fn truncate(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-/// Append one line. One process-wide lock, one write per line; errors are ignored.
-pub fn append(home: &Path, entry: &Entry) {
+/// Append one JSON line to `path`. One process-wide lock, one write per line; errors are ignored.
+pub fn append_line(path: &Path, value: &impl Serialize) {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    let Ok(mut line) = serde_json::to_string(entry) else { return };
+    let Ok(mut line) = serde_json::to_string(value) else { return };
     line.push('\n');
     let _guard = LOCK.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _ = fs::create_dir_all(home);
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(home.join("runs.jsonl")) {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = f.write_all(line.as_bytes());
     }
 }
 
-/// Every readable line; blank and bad lines are skipped.
-pub fn read(home: &Path) -> Vec<Entry> {
-    let text = fs::read_to_string(home.join("runs.jsonl")).unwrap_or_default();
+/// Every readable line of a JSON-lines file; blank and bad lines are skipped.
+pub fn read_lines<T: DeserializeOwned>(path: &Path) -> Vec<T> {
+    let text = fs::read_to_string(path).unwrap_or_default();
     text.lines().filter_map(|l| serde_json::from_str(l.trim()).ok()).collect()
+}
+
+/// Append one run-log line.
+pub fn append(home: &Path, entry: &Entry) {
+    append_line(&home.join("runs.jsonl"), entry);
+}
+
+/// Every readable run-log line.
+pub fn read(home: &Path) -> Vec<Entry> {
+    read_lines(&home.join("runs.jsonl"))
 }
 
 #[cfg(test)]

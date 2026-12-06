@@ -119,6 +119,18 @@ fn check_line(r: &runlog::RunRecord, item: &str, outcome: &str, reason: &str) {
     assert_eq!(r.usage_end, pct());
 }
 
+/// The one `ask` line in the Needs input log, checked against the run line.
+fn one_ask(f: &Fixture, item: &str, cause: &str) -> asks::Ask {
+    let lines = asks::read(&f.settings.home);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let asks::AskLine::Ask(a) = lines.into_iter().next().unwrap() else { panic!("not an ask line") };
+    assert_eq!((a.v, a.project.as_str(), a.item.as_str(), a.cause.as_str()), (1, "demo", item, cause));
+    assert!(a.at > 0 && !a.question.is_empty());
+    assert_eq!(a.model.as_deref(), Some("sonnet"));
+    assert_eq!(a.run_id.as_deref(), runs(f).last().map(|r| r.run_id.as_str()));
+    a
+}
+
 fn main_file(f: &Fixture, name: &str) -> String {
     let out = Command::new("git").arg("-C").arg(&f.project).args(["show", &format!("main:{name}")]).output().unwrap();
     String::from_utf8(out.stdout).unwrap()
@@ -169,13 +181,18 @@ fn done_merges_one_commit_with_bookkeeping_and_pushes() {
 
 #[test]
 fn needs_input_parks_the_branch_and_asks_in_the_backlog() {
-    let f = fixture(Some("true"), agent("echo draft > draft.txt", &verdict_line("needs_input", "", "Which colour?")));
+    let verdict = serde_json::json!({"type":"result","subtype":"success","is_error":false,
+        "structured_output":{"status":"needs_input","summary":"","question":"Which colour?","options":["Red","Blue"]}});
+    let f = fixture(Some("true"), agent("echo draft > draft.txt", &verdict.to_string()));
     let out = run(&f, "D2").unwrap();
-    assert_eq!(out, Outcome::NeedsInput { question: "Which colour?".into() });
+    let asked = "Which colour? Options: Red / Blue.";
+    assert_eq!(out, Outcome::NeedsInput { question: asked.into() });
     let rec = one_run(&f, "D2", "needs_input", "agent_asked");
-    assert_eq!((rec.detail.as_str(), rec.verdict.as_deref()), ("Which colour?", Some("needs_input")));
+    assert_eq!((rec.detail.as_str(), rec.verdict.as_deref()), (asked, Some("needs_input")));
+    let ask = one_ask(&f, "D2", "agent_question");
+    assert_eq!((ask.question.as_str(), ask.options.as_slice()), (asked, ["Red".to_string(), "Blue".to_string()].as_slice()));
     let backlog = main_file(&f, "backlog.md");
-    assert!(backlog.contains("## Needs input\n\n- [ ] **D2** `bug` Second item.\n  - Question: Which colour?\n\n## Parked"), "{backlog}");
+    assert!(backlog.contains(&format!("## Needs input\n\n- [ ] **D2** `bug` Second item.\n  - Question: {asked}\n\n## Parked")), "{backlog}");
     assert!(main_file(&f, "concept.md").contains("version: 1.0 (build 2)\n"), "the backlog commit counts too");
     assert!(branch_exists(&f.project, "baton/d2"));
     assert!(git(&f.project, &["show", "baton/d2:draft.txt"]).is_ok(), "WIP kept on the branch");
@@ -215,6 +232,7 @@ fn red_verify_goes_to_needs_input() {
     assert!(question.contains("nope"));
     let rec = one_run(&f, "D1", "needs_input", "verify_failed");
     assert!(rec.detail.starts_with("Verify failed"), "{}", rec.detail);
+    assert_eq!(one_ask(&f, "D1", "verify_failed").question, question);
     assert!(rec.phase_ms.contains_key("verify") && !rec.phase_ms.contains_key("publish"));
     assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "2", "only the backlog commit");
 }
@@ -225,6 +243,7 @@ fn touching_the_checks_is_not_merged() {
     let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
     assert!(question.contains("touches the checks: AGENTS.md"), "{question}");
     one_run(&f, "D1", "needs_input", "guard");
+    one_ask(&f, "D1", "guard");
 }
 
 #[test]
@@ -331,6 +350,9 @@ fn a_crash_is_retried_once_then_asks() {
     check_line(&all[1], "D1", "needs_input", "no_verdict");
     assert_eq!((all[0].attempt, all[1].attempt), (1, 2));
     assert!(all[1].detail.contains("failed twice"));
+    assert_eq!(asks::read(&f.settings.home).len(), 1, "only the second failure asks");
+    let ask = one_ask(&f, "D1", "crash");
+    assert_eq!(ask.run_id.as_deref(), Some(all[1].run_id.as_str()));
 }
 
 #[test]
@@ -371,6 +393,7 @@ fn a_failed_install_is_logged() {
     let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
     assert!(question.starts_with("Install failed"), "{question}");
     let rec = one_run(&f, "D1", "needs_input", "install_failed");
+    one_ask(&f, "D1", "install_failed");
     assert!(rec.phase_ms.contains_key("install") && !rec.phase_ms.contains_key("agent"));
 }
 
@@ -382,6 +405,7 @@ fn a_conflict_with_main_is_logged() {
     let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
     assert!(question.contains("conflicts"), "{question}");
     one_run(&f, "D1", "needs_input", "conflict");
+    one_ask(&f, "D1", "conflict");
 }
 
 #[test]
@@ -390,6 +414,7 @@ fn done_with_no_change_is_logged() {
     let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
     assert!(question.contains("changed nothing"), "{question}");
     let rec = one_run(&f, "D1", "needs_input", "no_change");
+    one_ask(&f, "D1", "no_change");
     assert_eq!(rec.files_changed, Some(0));
 }
 
@@ -401,6 +426,7 @@ fn main_that_keeps_moving_is_logged() {
     let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
     assert!(question.contains("kept moving"), "{question}");
     let rec = one_run(&f, "D1", "needs_input", "main_moved");
+    one_ask(&f, "D1", "main_moved");
     assert_eq!(rec.rebase_rounds, 3);
 }
 

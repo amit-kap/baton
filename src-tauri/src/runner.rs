@@ -7,6 +7,7 @@
 //! runner's own verify on the exact commit that lands is the truth
 //! (docs/runner-design.md, sections 1–3).
 
+use crate::asks;
 use crate::bookkeeping;
 use crate::runlog;
 use serde::{Deserialize, Serialize};
@@ -916,6 +917,27 @@ impl Recorder {
         }
     }
 
+    /// Park the item (see `to_needs_input`), then log the ask with its cause.
+    fn needs_input(&self, r: &ItemRun, p: &Paths, question: &str, cause: &'static str, options: &[String], reason: &'static str) -> Result<(Outcome, &'static str), String> {
+        let outcome = to_needs_input(r.project, p, r.id, question)?;
+        if let Outcome::NeedsInput { question } = &outcome {
+            let ask = asks::Ask {
+                v: runlog::V,
+                project: self.rec.project.clone(),
+                at: runlog::now(),
+                item: r.id.to_string(),
+                cause: cause.to_string(),
+                question: question.clone(),
+                options: options.to_vec(),
+                run_id: Some(self.rec.run_id.clone()),
+                model: Some(r.model.clone()),
+                backfilled: false,
+            };
+            asks::append(&self.home, &asks::AskLine::Ask(ask));
+        }
+        Ok((outcome, reason))
+    }
+
     fn write(&mut self) {
         if !self.written {
             self.written = true;
@@ -1033,7 +1055,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
     if let Some(cmd) = install_command(&p.worktree) {
         say(r, rec, "install", cmd);
         if let Err(e) = sh_logged(s, &p.worktree, cmd, &install_log, s.install_timeout) {
-            return to_needs_input(project, &p, id, &format!("Install failed: {e}. {}", tail(&install_log, 5))).map(|o| (o, "install_failed"));
+            return rec.needs_input(r, &p, &format!("Install failed: {e}. {}", tail(&install_log, 5)), "install_failed", &[], "install_failed");
         }
     }
 
@@ -1076,7 +1098,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
                 park(project, &p, id);
                 return Ok((Outcome::Interrupted { reason: why, limited: false, resets_at: None }, "no_verdict"));
             }
-            return to_needs_input(project, &p, id, &format!("The run failed twice: {why}")).map(|o| (o, "no_verdict"));
+            return rec.needs_input(r, &p, &format!("The run failed twice: {why}"), "crash", &[], "no_verdict");
         }
     };
     rec.rec.verdict = Some(verdict.status.clone());
@@ -1087,11 +1109,12 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
             if !verdict.options.is_empty() {
                 q.push_str(&format!(" Options: {}.", verdict.options.join(" / ")));
             }
-            return to_needs_input(project, &p, id, &q).map(|o| (o, "agent_asked"));
+            let cause = if asks::cause_from_question(&q) == "env_blocked" { "env_blocked" } else { "agent_question" };
+            return rec.needs_input(r, &p, &q, cause, &verdict.options, "agent_asked");
         }
         _ => {
             let why = if verdict.question.is_empty() { verdict.summary.clone() } else { verdict.question.clone() };
-            return to_needs_input(project, &p, id, &format!("The agent could not finish: {why}")).map(|o| (o, "agent_asked"));
+            return rec.needs_input(r, &p, &format!("The agent could not finish: {why}"), "crash", &[], "agent_asked");
         }
     }
 
@@ -1120,7 +1143,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         let base = git(&p.worktree, &["merge-base", "main", "HEAD"])?;
         let head = git(&p.worktree, &["rev-parse", "HEAD"])?;
         if base == head {
-            return to_needs_input(project, &p, id, "The agent said done but changed nothing.").map(|o| (o, "no_change"));
+            return rec.needs_input(r, &p, "The agent said done but changed nothing.", "no_change", &[], "no_change");
         }
         // Squash onto the merge base, then rebase onto current main.
         git(&p.worktree, &["reset", "--quiet", "--soft", &base])?;
@@ -1131,7 +1154,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         say(r, rec, "rebase", "");
         if git(&p.worktree, &["rebase", "--quiet", &main]).is_err() {
             let _ = git(&p.worktree, &["rebase", "--abort"]);
-            return to_needs_input(project, &p, id, "The work conflicts with newer changes on main.").map(|o| (o, "conflict"));
+            return rec.needs_input(r, &p, "The work conflicts with newer changes on main.", "conflict", &[], "conflict");
         }
 
         // Bookkeeping, as a second commit: the changelog line names the work commit's hash.
@@ -1173,7 +1196,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
             .collect();
         let pkg = git(&p.worktree, &["diff", "-U1000", "main", "HEAD", "--", "package.json"]).unwrap_or_default();
         if let Some(why) = guard(&changed, &pkg) {
-            return to_needs_input(project, &p, id, &format!("{why}. Merge it by hand if that is intended.")).map(|o| (o, "guard"));
+            return rec.needs_input(r, &p, &format!("{why}. Merge it by hand if that is intended."), "guard", &[], "guard");
         }
 
         // Verify the exact tree that lands.
@@ -1184,7 +1207,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
             if let Some(cmd) = install_command(&p.worktree) {
                 say(r, rec, "install", cmd);
                 if let Err(e) = sh_logged(s, &p.worktree, cmd, &install_log, s.install_timeout) {
-                    return to_needs_input(project, &p, id, &format!("Install failed: {e}")).map(|o| (o, "install_failed"));
+                    return rec.needs_input(r, &p, &format!("Install failed: {e}"), "install_failed", &[], "install_failed");
                 }
             }
         }
@@ -1193,7 +1216,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         let verify_log = p.run_dir.join("verify.log");
         let _ = fs::remove_file(&verify_log);
         if let Err(e) = sh_logged(s, &p.worktree, &verify, &verify_log, s.verify_timeout) {
-            return to_needs_input(project, &p, id, &format!("Verify failed ({e}): {}", tail(&verify_log, 8).replace('\n', " ⏎ "))).map(|o| (o, "verify_failed"));
+            return rec.needs_input(r, &p, &format!("Verify failed ({e}): {}", tail(&verify_log, 8).replace('\n', " ⏎ ")), "verify_failed", &[], "verify_failed");
         }
 
         // Publish under the lock.
@@ -1223,7 +1246,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
             Err(PublishError::Other(m)) => return Err(m),
         }
     }
-    to_needs_input(project, &p, id, "main kept moving while this was being merged.").map(|o| (o, "main_moved"))
+    rec.needs_input(r, &p, "main kept moving while this was being merged.", "main_moved", &[], "main_moved")
 }
 
 /// Retry publishing a commit that was blocked by the user's folder.

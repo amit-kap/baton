@@ -4,6 +4,7 @@
 mod bookkeeping;
 mod created;
 mod ship;
+pub mod asks;
 pub mod manager;
 pub mod runner;
 pub mod runlog;
@@ -502,6 +503,16 @@ fn watch_project(app: AppHandle, state: State<WatchState>, dir: String) -> Resul
         });
         if touches_board {
             let _ = app.emit("board-changed", &watched);
+            let by_hand = event.paths.iter().any(|p| {
+                p.file_name().is_some_and(|n| n == "backlog.md" || n == "changelog.md")
+            });
+            if by_hand {
+                if let Some(m) = app.try_state::<Arc<Manager>>() {
+                    let m = m.inner().clone();
+                    let dir = watched.clone();
+                    std::thread::spawn(move || m.reconcile(&dir));
+                }
+            }
         }
     })
     .map_err(|e| e.to_string())?;

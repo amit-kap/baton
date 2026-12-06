@@ -3,6 +3,7 @@
 //! policy, and the cap on projects running at once (docs/runner-design.md,
 //! sections 4–7).
 
+use crate::asks;
 use crate::bookkeeping;
 use crate::runlog;
 use crate::runner::{self, ItemRun, Outcome, Settings};
@@ -283,6 +284,8 @@ pub struct Manager {
     slots: (Mutex<usize>, Condvar),
     caffeinate: Mutex<Option<Child>>,
     models_lock: Mutex<()>,
+    /// Held from an answer's backlog commit to its log line, and across the reconciler.
+    asks_lock: Mutex<()>,
     notify: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -414,6 +417,7 @@ impl Manager {
             slots: (Mutex::new(0), Condvar::new()),
             caffeinate: Mutex::new(None),
             models_lock: Mutex::new(()),
+            asks_lock: Mutex::new(()),
             notify,
         })
     }
@@ -740,6 +744,7 @@ impl Manager {
                     l.state.mode = Mode::Stopped;
                 }
             });
+            self.reconcile(p);
         }
     }
 
@@ -983,6 +988,7 @@ impl Manager {
             return Ok(Pick::Held);
         }
         runner::commit_backlog(path).map_err(|e| format!("Could not commit backlog.md: {e}"))?;
+        self.reconcile(project);
         let backlog = runner::main_backlog(path)?;
         Ok(match bookkeeping::first_open_item(&backlog, &run.busy) {
             Some(item) => Pick::Item(item),
@@ -1108,11 +1114,46 @@ impl Manager {
         if a.is_empty() {
             return Err("empty answer".into());
         }
-        runner::backlog_commit(Path::new(project), &format!("{id}: answered (Baton)"), |src| {
-            bookkeeping::move_item(src, id, "Open items", Some(&format!("Answer: {a}")))
-        })?;
+        {
+            let _g = self.asks_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            runner::backlog_commit(Path::new(project), &format!("{id}: answered (Baton)"), |src| {
+                bookkeeping::move_item(src, id, "Open items", Some(&format!("Answer: {a}")))
+            })?;
+            let name = runner::project_name(Path::new(project));
+            let open = asks::open_asks(&asks::read(&self.home), &name);
+            let ask = open.iter().find(|o| o.item.eq_ignore_ascii_case(id));
+            let line = asks::resolve_line(&name, id, "answered_in_app", a, ask, now());
+            asks::append(&self.home, &asks::AskLine::Resolved(line));
+        }
         (self.notify)();
         Ok(())
+    }
+
+    /// Log a `resolved` line for every open ask whose card left Needs input
+    /// without an in-app answer (edited, parked, finished or removed by hand).
+    /// Cheap when nothing is open; read errors end it quietly.
+    pub fn reconcile(&self, project: &str) {
+        let _g = self.asks_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = Path::new(project);
+        let name = runner::project_name(path);
+        let open = asks::open_asks(&asks::read(&self.home), &name);
+        if open.is_empty() {
+            return;
+        }
+        // Folder files while `main` is checked out, so hand edits show before they are committed.
+        let on_main = runner::git_run(path, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|h| h == "refs/heads/main");
+        let (backlog, changelog) = if on_main {
+            let Ok(b) = fs::read_to_string(path.join("backlog.md")) else { return };
+            (b, fs::read_to_string(path.join("changelog.md")).unwrap_or_default())
+        } else {
+            let Ok(b) = runner::main_backlog(path) else { return };
+            (b, runner::git_run(path, &["show", "main:changelog.md"]).unwrap_or_default())
+        };
+        let at = now();
+        for (ask, how, answer) in asks::reconcile(&open, &backlog, &changelog) {
+            let line = asks::resolve_line(&name, &ask.item, how, &answer, Some(&ask), at);
+            asks::append(&self.home, &asks::AskLine::Resolved(line));
+        }
     }
 
     /// Rebuild a `platform: macos` project's app (ship.rs) and say how it went.
@@ -1365,8 +1406,22 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         assert_eq!(seen, [("A1", "done", "done"), ("A2", "done", "done"), ("A3", "needs_input", "agent_asked")]);
         assert!(runs.iter().all(|r| r.project == "demo" && r.model == DEFAULT_MODEL && r.effort == DEFAULT_EFFORT && r.attempt == 1));
 
+        // The question is logged once, as an open ask.
+        let open = asks::open_asks(&asks::read(&home), "demo");
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!((open[0].item.as_str(), open[0].cause.as_str(), open[0].question.as_str()), ("A3", "agent_question", "Red or blue?"));
+        m.reconcile(&p);
+        assert_eq!(asks::read(&home).len(), 1, "a card still waiting is left alone");
+
         // Answering puts it back on top of Open with the answer; the next run sees it.
         m.answer(&p, "A3", "Blue").unwrap();
+        let lines = asks::read(&home);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let asks::AskLine::Resolved(r) = &lines[1] else { panic!("{lines:?}") };
+        assert_eq!((r.item.as_str(), r.how.as_str(), r.answer.as_str(), r.ask_at), ("A3", "answered_in_app", "Blue", Some(open[0].at)));
+        assert!(r.wait_secs.is_some_and(|w| w >= 0), "{r:?}");
+        m.reconcile(&p);
+        assert_eq!(asks::read(&home).len(), 2, "an in-app answer is not also a hand edit");
         let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
         let open = backlog.find("## Open items").unwrap();
         let needs = backlog.find("## Needs input").unwrap();
@@ -1375,6 +1430,36 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
 
         // State survives a restart; recovery leaves it stopped.
         assert!(state_file(&home, &p).exists());
+    }
+
+    #[test]
+    fn a_hand_edit_resolves_the_ask_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("projects/demo");
+        fs::create_dir_all(&project).unwrap();
+        sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
+        let waiting = "## Open items\n\n## Needs input\n- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n\n## Parked\n";
+        fs::write(project.join("backlog.md"), waiting).unwrap();
+        sh(&project, "git add -A && git commit -qm init");
+        let home = tmp.path().join("home");
+        let m = Manager::new(home.clone(), String::new(), Box::new(|| {}));
+        let p = project.to_string_lossy().to_string();
+        let ask = asks::Ask { v: 1, project: "demo".into(), at: 1, item: "A3".into(), cause: "agent_question".into(), question: "Red or blue?".into(), ..Default::default() };
+        asks::append(&home, &asks::AskLine::Ask(ask));
+        m.reconcile(&p);
+        assert_eq!(asks::read(&home).len(), 1, "still waiting");
+
+        // Amit moves the card to Open with an answer, not yet committed.
+        let edited = "## Open items\n- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n  - Answer: Green\n\n## Needs input\n\n## Parked\n";
+        fs::write(project.join("backlog.md"), edited).unwrap();
+        m.reconcile(&p);
+        let lines = asks::read(&home);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let asks::AskLine::Resolved(r) = &lines[1] else { panic!("{lines:?}") };
+        assert_eq!((r.project.as_str(), r.item.as_str(), r.how.as_str(), r.answer.as_str()), ("demo", "A3", "edited_by_hand", "Green"));
+        assert_eq!(r.ask_at, Some(1));
+        m.reconcile(&p);
+        assert_eq!(asks::read(&home).len(), 2);
     }
 
     #[test]
