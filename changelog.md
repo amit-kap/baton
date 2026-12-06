@@ -4,6 +4,9 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 
 Earlier entries were filled in from git history on 2026-12-03.
 
+## Unreleased
+- **V1** `feat` Show version and build in the app: Settings shows "Baton 0.1 (build N)", with N counted from main at build time. 4de6a23
+
 ## 2026-12-06
 - `feat` The built app carries the build number (the commit count) as `CFBundleVersion`, so About shows "0.1.0 (N)"; `scripts/build.sh`, which Baton's rebuild also uses.
 - **V2** `feat` Raise the version when a milestone ends. 9f449f9
