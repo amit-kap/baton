@@ -833,15 +833,13 @@ fn ops_worktree(project: &Path) -> Result<PathBuf, String> {
     Ok(ops)
 }
 
-/// The concept with its `version:` build number as it will be once the commit
-/// about to be made on top of `dir`'s HEAD lands (develop.md: commits on main).
-/// A concept with no `version:` field is left alone.
-fn set_build(concept: &str, dir: &Path) -> Result<String, String> {
-    let Some(v) = bookkeeping::header_field(concept, "version") else {
-        return Ok(concept.to_string());
-    };
-    let build = git(dir, &["rev-list", "--count", "HEAD"])?.parse::<u64>().map_err(|e| e.to_string())? + 1;
-    Ok(bookkeeping::set_header_field(concept, "version", &bookkeeping::with_build(&v, build)))
+/// The concept with any stored build number removed from `version:` (develop.md:
+/// the build number is never stored in a file). A bare version is left as it is.
+fn clean_build(concept: &str) -> String {
+    match bookkeeping::header_field(concept, "version") {
+        Some(v) if v.contains("build") => bookkeeping::set_header_field(concept, "version", &bookkeeping::without_build(&v)),
+        _ => concept.to_string(),
+    }
 }
 
 /// Commit an edit to backlog.md straight onto `main` (via `_ops`) and push.
@@ -873,7 +871,7 @@ fn commit_in_ops(project: &Path, message: &str, edit: &impl Fn(&str) -> Result<S
         if let Ok(c) = fs::read_to_string(&concept) {
             let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&next).to_string());
             let c = bookkeeping::set_header_field(&c, "updated", &today());
-            let c = set_build(&c, &ops)?;
+            let c = clean_build(&c);
             let _ = fs::write(&concept, c);
         }
         let mut args: Vec<String> = commit_identity(project);
@@ -1177,7 +1175,7 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         if let Ok(c) = fs::read_to_string(&concept_path) {
             let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&backlog).to_string());
             let c = bookkeeping::set_header_field(&c, "updated", &today());
-            let c = set_build(&c, &p.worktree)?;
+            let c = clean_build(&c);
             fs::write(&concept_path, c).map_err(|e| e.to_string())?;
         }
         git(&p.worktree, &["add", "-A"])?;

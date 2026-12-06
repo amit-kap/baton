@@ -129,6 +129,7 @@ export default function App() {
                 <TopBar
                   project={view === "all" ? undefined : current}
                   branch={view === "all" ? null : board.branch}
+                  build={view === "all" ? null : board.build}
                   state={runState}
                   setting={projectModel}
                   onSetting={saveProjectModel}

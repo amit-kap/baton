@@ -92,8 +92,8 @@ const EMPTY_BACKLOG = `# Backlog
 ## Open items
 `;
 
-const boards: Record<string, { backlog: string | null; changelog: string | null; branch: string | null }> = {
-  [`${ROOT}/duet`]: { backlog: DUET_BACKLOG, changelog: DUET_CHANGELOG, branch: "main" },
+const boards: Record<string, { backlog: string | null; changelog: string | null; branch: string | null; build?: number | null }> = {
+  [`${ROOT}/duet`]: { backlog: DUET_BACKLOG, changelog: DUET_CHANGELOG, branch: "main", build: 412 },
   [`${ROOT}/baton`]: { backlog: BATON_BACKLOG, changelog: "# Baton: changelog\n\n- **D5** `ux` Keyboard-opened dialogs appear instantly. #44b9f3a\n", branch: "ui-v2" },
   [`${ROOT}/glaze`]: { backlog: EMPTY_BACKLOG, changelog: null, branch: "main" },
   [`${ROOT}/monocle`]: { backlog: DUET_BACKLOG.replace(/U23|U25/g, "M1").replace("## In progress\n- [ ] **T4** `bug` Text caret jumps to the end after an undo\n", ""), changelog: DUET_CHANGELOG, branch: "main" },
@@ -389,7 +389,7 @@ const commands: Record<string, (a: Args) => unknown> = {
     await new Promise((r) => setTimeout(r, 600));
     return { runs: 33, asks: 20, resolved: 19 };
   },
-  read_board: ({ dir }) => boards[dir] ?? { backlog: null, changelog: null, branch: null },
+  read_board: ({ dir }) => ({ build: null, ...(boards[dir] ?? { backlog: null, changelog: null, branch: null }) }),
   write_backlog: ({ dir, expected, content }) => {
     const b = boards[dir];
     if (!b || b.backlog !== expected) throw "conflict: backlog.md changed";

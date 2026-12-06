@@ -157,7 +157,9 @@ fn done_merges_one_commit_with_bookkeeping_and_pushes() {
     assert!(main_file(&f, "changelog.md").contains(&format!("- **D1** `feat` Write hello.txt. {work}\n\n- **D0**")));
     assert!(main_file(&f, "changelog.md").contains("## Unreleased\n\n- **D1**"));
     assert!(main_file(&f, "concept.md").contains("open: 1\n"));
-    assert!(main_file(&f, "concept.md").contains("version: 1.0 (build 3)\n"), "build = commits on main");
+    assert!(main_file(&f, "concept.md").contains("version: 1.0\n"), "a stored build number is cleaned out");
+    assert!(!main_file(&f, "concept.md").contains("build"));
+    assert!(main_file(&f, "concept.md").contains(&format!("updated: {}\n", today())));
     assert!(landed(&f.project, "D1"));
     // Pushed, and cleaned up.
     let remote = git(&f.origin, &["rev-parse", "main"]).unwrap();
@@ -194,7 +196,7 @@ fn needs_input_parks_the_branch_and_asks_in_the_backlog() {
     assert_eq!((ask.question.as_str(), ask.options.as_slice()), (asked, ["Red".to_string(), "Blue".to_string()].as_slice()));
     let backlog = main_file(&f, "backlog.md");
     assert!(backlog.contains(&format!("## Needs input\n\n- [ ] **D2** `bug` Second item.\n  - Question: {asked}\n\n## Parked")), "{backlog}");
-    assert!(main_file(&f, "concept.md").contains("version: 1.0 (build 2)\n"), "the backlog commit counts too");
+    assert!(main_file(&f, "concept.md").contains("version: 1.0\n"), "a stored build number is cleaned out");
     assert!(branch_exists(&f.project, "baton/d2"));
     assert!(git(&f.project, &["show", "baton/d2:draft.txt"]).is_ok(), "WIP kept on the branch");
     assert!(!worktree_root(&f.project).join("d2").exists());

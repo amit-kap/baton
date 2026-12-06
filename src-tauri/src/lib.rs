@@ -217,6 +217,17 @@ pub struct BoardFiles {
     changelog: Option<String>,
     /// The checked-out branch; None when detached or not a git folder.
     branch: Option<String>,
+    /// Commits on `main`: the live build number; None when not a git folder.
+    build: Option<u64>,
+}
+
+/// `git rev-list --count main`, read live; never stored in a file.
+pub fn build_count(dir: &Path) -> Option<u64> {
+    let o = std::process::Command::new("git").arg("-C").arg(dir).args(["rev-list", "--count", "main"]).output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&o.stdout).trim().parse().ok()
 }
 
 #[derive(Default)]
@@ -345,6 +356,7 @@ fn read_board(dir: String) -> BoardFiles {
         backlog: fs::read_to_string(dir.join("backlog.md")).ok(),
         changelog: fs::read_to_string(dir.join("changelog.md")).ok(),
         branch: current_branch(&dir),
+        build: build_count(&dir),
     }
 }
 

@@ -611,19 +611,15 @@ pub fn header_field(src: &str, key: &str) -> Option<String> {
     })
 }
 
-/// The concept's `version:` with its build number set to `build`:
-/// "1.2 (build 148)", or "build 148" for a tool with no version of its own.
-pub fn with_build(version: &str, build: u64) -> String {
-    let v = version.trim().trim_matches(|c| c == '"' || c == '\'');
-    let base = match v.find("(build") {
-        Some(at) => v[..at].trim(),
-        None if v.starts_with("build") => "",
-        None => v,
-    };
-    if base.is_empty() {
-        format!("build {build}")
-    } else {
-        format!("{base} (build {build})")
+/// The concept's `version:` without a stored build number: "1.2 (build 148)"
+/// becomes "1.2", and a bare "build 148" becomes empty. Anything else is as it was.
+pub fn without_build(version: &str) -> String {
+    let v = version.trim();
+    let unquoted = v.trim_matches(|c| c == '"' || c == '\'');
+    match unquoted.find("(build") {
+        Some(at) => unquoted[..at].trim().to_string(),
+        None if unquoted.starts_with("build") => String::new(),
+        None => v.to_string(),
     }
 }
 
@@ -962,11 +958,11 @@ mod tests {
 
     #[test]
     fn build_number_in_the_version() {
-        assert_eq!(with_build("build 11", 42), "build 42");
-        assert_eq!(with_build("1.0", 148), "1.0 (build 148)");
-        assert_eq!(with_build("1.2 (build 140)", 148), "1.2 (build 148)");
-        assert_eq!(with_build("\"1.2 (build 140)\"", 148), "1.2 (build 148)");
-        assert_eq!(with_build("", 3), "build 3");
+        assert_eq!(without_build("1.0"), "1.0");
+        assert_eq!(without_build("1.2 (build 140)"), "1.2");
+        assert_eq!(without_build("\"1.2 (build 140)\""), "1.2");
+        assert_eq!(without_build("build 12"), "");
+        assert_eq!(without_build(""), "");
         let c = "---\nname: Demo\nversion: 1.0\n---\nversion: body\n";
         assert_eq!(header_field(c, "version").as_deref(), Some("1.0"));
         assert_eq!(header_field(c, "open"), None);

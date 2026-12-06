@@ -11,6 +11,8 @@ interface Props {
   project: Project | undefined;
   /** The branch the board was read from. */
   branch: string | null;
+  /** Commits on main, read live; shown after the version. */
+  build: number | null;
   state: ProjectState | undefined;
   /** The project's default model and effort; items without their own use it. */
   setting: { model: Model; effort: Effort };
@@ -31,7 +33,7 @@ const ITEMS = ["1", "2", "3"] as const;
  * Right: how it runs (model, effort, items at once) and Start, Pause, Stop.
  * What the runner says is in the status bar, not here.
  */
-export function TopBar({ project, branch, state, setting, onSetting, actionsRef, inset, view, onView }: Props) {
+export function TopBar({ project, branch, build, state, setting, onSetting, actionsRef, inset, view, onView }: Props) {
   const off = branch !== null && branch !== "main";
   return (
     <header data-tauri-drag-region className={`@container flex h-12 shrink-0 items-center gap-3 border-b border-border pr-4 ${inset ? "pl-24" : "pl-4"}`}>
@@ -40,9 +42,9 @@ export function TopBar({ project, branch, state, setting, onSetting, actionsRef,
           {project.name}
         </h1>
       )}
-      {project?.version && (
+      {project && (project.version || build !== null) && (
         <span title="Version" className="pointer-events-none shrink-0 rounded-sm bg-muted px-2 font-mono text-xs/5 text-muted-foreground @max-2xl:hidden">
-          {project.version}
+          {[project.version?.replace(/\s*\(build \d+\)$/, "").replace(/^build \d+$/, ""), build !== null ? `(build ${build})` : ""].filter(Boolean).join(" ")}
         </span>
       )}
       {branch && (

@@ -35,6 +35,8 @@ export interface BoardFiles {
   backlog: string | null;
   changelog: string | null;
   branch: string | null;
+  /** Commits on main: the live build number. */
+  build: number | null;
 }
 
 export const projectsRoot = () => invoke<string>("projects_root");
