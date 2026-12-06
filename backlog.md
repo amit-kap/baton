@@ -9,11 +9,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **R7** `chore` Stop reading kind and phase
-  The contract has no `kind` and no `phase` in the concept header. `find_projects` and the added-projects path (`src-tauri/src/lib.rs`) still read both into `Project`.
-  Remove both fields from the struct, the scan, the TypeScript type, the mock data and any screen that shows them.
-  Leave the runner's own item phases (agent, verifying, merging) alone: they are a different thing.
-  Done when: nothing reads `kind` or `phase` from a concept header, and the tests and the build pass.
 - [ ] **V1** `feat` Show version and build in the app
   Show "Baton 0.1 (build N)" in its About box (the bracketed number there is the build number, not a copy of the version). The version is `MAJOR.MINOR` from `concept.md` (manifests get `MAJOR.MINOR.0`); the build number is `git rev-list --count main`, computed at build time and never stored (`_process/develop.md` section 3).
 - [ ] **V2** `feat` Raise the version when a milestone ends
