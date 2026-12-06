@@ -159,3 +159,11 @@ export const cardUpdated = (dir: string) => invoke<Record<string, Stamp>>("card_
 /** The newest stamp for a key wins; `drop` forgets keys that left the board. */
 export const recordUpdated = (dir: string, entries: Record<string, Stamp>, drop: string[] = []) =>
   invoke<void>("record_updated", { dir, entries, drop });
+
+/** How many lines rebuilding the history added. */
+export interface HistorySummary {
+  runs: number;
+  asks: number;
+  resolved: number;
+}
+export const rebuildHistory = () => invoke<HistorySummary>("rebuild_history");

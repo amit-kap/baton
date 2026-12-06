@@ -279,6 +279,10 @@ const commands: Record<string, (a: Args) => unknown> = {
   },
   restore_project: ({ path }) => commands.add_project({ path }),
   hidden_projects: () => hidden.map((p) => ({ name: p.name, path: p.path })),
+  rebuild_history: async () => {
+    await new Promise((r) => setTimeout(r, 600));
+    return { runs: 33, asks: 20, resolved: 19 };
+  },
   read_board: ({ dir }) => boards[dir] ?? { backlog: null, changelog: null, branch: null },
   write_backlog: ({ dir, expected, content }) => {
     const b = boards[dir];

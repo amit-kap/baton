@@ -1,12 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { FolderClosed, FolderSearch, Gauge, Monitor, Moon, Play, SlidersHorizontal, Sun, type LucideIcon } from "lucide-react";
+import { FolderClosed, FolderSearch, Gauge, History, Monitor, Moon, Play, SlidersHorizontal, Sun, type LucideIcon } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@amit-kap/glaze/components/dialog";
+import { toast } from "@amit-kap/glaze/components/toast";
 import { NumberField } from "@amit-kap/glaze/components/number-field";
 import { SegmentedControl } from "@amit-kap/glaze/components/segmented-control";
 import { useTheme, type Mode } from "@amit-kap/glaze/theme";
 import { cn } from "@amit-kap/glaze/lib/utils";
-import { hiddenProjects, projectsRoot, restoreProject, revealPath, runnerSetConfig, type Config, type HiddenProject } from "../lib/api";
+import { hiddenProjects, projectsRoot, rebuildHistory, restoreProject, revealPath, runnerSetConfig, type Config, type HiddenProject, type HistorySummary } from "../lib/api";
 import { errorToast } from "../lib/notify";
 
 declare const __BUILD__: string;
@@ -48,6 +49,15 @@ function Setting({ label, about, children }: { label: string; about: ReactNode; 
   );
 }
 
+/** "3 runs, 2 questions and 1 answer added", or "Nothing to add". */
+function historyMessage({ runs, asks, resolved }: HistorySummary): string {
+  const part = (n: number, one: string, many: string) => (n === 0 ? [] : [`${n} ${n === 1 ? one : many}`]);
+  const parts = [...part(runs, "run", "runs"), ...part(asks, "question", "questions"), ...part(resolved, "answer", "answers")];
+  if (parts.length === 0) return "Nothing to add";
+  const last = parts.pop()!;
+  return `${parts.length ? `${parts.join(", ")} and ` : ""}${last} added`;
+}
+
 type HoldField = "fiveHourHold" | "weeklyHold";
 
 function Hold({ label, field, config }: { label: string; field: HoldField; config: Config }) {
@@ -78,6 +88,7 @@ export function SettingsDialog({ open, onOpenChange, config, onProjectsChanged }
   const [section, setSection] = useState<SectionId>("general");
   const [hidden, setHidden] = useState<HiddenProject[]>([]);
   const [root, setRoot] = useState<string | null>(null);
+  const [rebuilding, setRebuilding] = useState(false);
 
   const loadHidden = () => hiddenProjects().then(setHidden, (e) => console.error("hidden projects", e));
   useEffect(() => {
@@ -93,6 +104,16 @@ export function SettingsDialog({ open, onOpenChange, config, onProjectsChanged }
       onProjectsChanged();
     } catch (e) {
       errorToast("Could not restore the project", e);
+    }
+  };
+  const rebuild = async () => {
+    setRebuilding(true);
+    try {
+      toast.add({ title: "History rebuilt", description: historyMessage(await rebuildHistory()) });
+    } catch (e) {
+      errorToast("Could not rebuild history", e);
+    } finally {
+      setRebuilding(false);
     }
   };
   const save = (change: Partial<Config>) => runnerSetConfig({ ...config, ...change }).catch((e) => errorToast("Could not save the setting", e));
@@ -162,6 +183,15 @@ export function SettingsDialog({ open, onOpenChange, config, onProjectsChanged }
                   about="Set for each project, in the top bar of its board: 1, 2 or 3 items of that project run side by side. A project takes one slot however many items it runs."
                 />
                 <Setting label="Model and effort" about="Each project has its own default, in the top bar of its board. An item can override it from its menu or its dialog." />
+                <Setting
+                  label="Run history"
+                  about="Rebuild the run and Needs input logs from past run folders and each project's backlog history. Safe to run again: it only adds what is missing."
+                >
+                  <Button variant="outline" size="sm" disabled={rebuilding} onClick={rebuild}>
+                    <History />
+                    {rebuilding ? "Rebuilding…" : "Rebuild history"}
+                  </Button>
+                </Setting>
               </>
             )}
             {section === "usage" && (

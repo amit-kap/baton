@@ -1,6 +1,7 @@
 //! Baton's native side: find develop projects, read a project's board files,
 //! write `backlog.md` atomically, and tell the window when the files change.
 
+mod backfill;
 mod bookkeeping;
 mod created;
 mod ship;
@@ -292,6 +293,15 @@ fn list_projects(root: String) -> Result<Vec<Project>, String> {
     find_projects_with_list(Path::new(&root), &manager::baton_home())
 }
 
+/// Rebuild the run and Needs input logs from past run folders and backlog history.
+#[tauri::command]
+async fn rebuild_history() -> Result<backfill::Summary, String> {
+    let home = manager::baton_home();
+    let projects = find_projects_with_list(Path::new(&projects_root()), &home)?;
+    let paths: Vec<PathBuf> = projects.into_iter().map(|p| PathBuf::from(p.path)).collect();
+    tauri::async_runtime::spawn_blocking(move || backfill::backfill(&home, &paths)).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn add_project(path: String) -> Result<(), String> {
     add_project_to(&manager::baton_home(), Path::new(&projects_root()), &path)
@@ -547,6 +557,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             projects_root,
             list_projects,
+            rebuild_history,
             add_project,
             remove_project,
             restore_project,
