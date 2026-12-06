@@ -9,11 +9,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **R5** `feat` Changelog lines go under Unreleased
-  Today `add_changelog_line` (`src-tauri/src/bookkeeping.rs`) inserts before the first line that starts with `- **`, which is the wrong place in most projects.
-  Follow the contract (`~/Personal/Projects/_process/develop.md`, The changelog): the new line goes directly under `## Unreleased`, as its first entry.
-  When the file has no `## Unreleased` heading, add it as the first `## ` heading, above any other, and put the line under it. Touch no other heading or line. Keep line endings, and skip code fences as now.
-  Done when: unit tests cover a changelog with `## Unreleased`, one with only version or date headings, one with entries and no headings, and an empty one; the fixture changelogs still pass.
 - [ ] **R6** `feat` Never write the build number into concept.md
   Today `set_build` (`src-tauri/src/runner.rs`, two call sites) writes "X.Y (build N)" into `version:` on every bookkeeping commit. The contract (`_process/develop.md`, Version) says the build number is never stored in any file.
   Stop writing it: a bookkeeping commit leaves `version:` as it is. If the value still holds "(build N)", clean it back to the bare version in that commit.
