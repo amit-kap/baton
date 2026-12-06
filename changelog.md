@@ -5,6 +5,7 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 Earlier entries were filled in from git history on 2026-12-03.
 
 ## 2026-12-06
+- **D2** `ux` Dropped, not built: the screen states were already covered by an earlier UI change (Needs input answer: not relevant).
 - `bug` After a usage limit or Stop, the retry tells the agent the branch already holds its earlier work. 412d69b
 
 ## 2026-12-05
