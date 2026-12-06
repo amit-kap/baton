@@ -15,6 +15,7 @@ import { addProject, listProjects, onBoardChanged, pickFolder, projectsRoot, run
 import { PROJECT_KEY, projectSetting, type Effort, type Model } from "./lib/backlog";
 import { useCardModels } from "./lib/useCardModels";
 import { useProjectStats } from "./lib/useProjectStats";
+import { useRatings } from "./lib/useRatings";
 import { useRunner } from "./lib/useRunner";
 import { useBoard } from "./lib/useBoard";
 import { errorToast } from "./lib/notify";
@@ -76,6 +77,7 @@ export default function App() {
   const current = list.find((p) => p.path === dir);
   const { snap } = useRunner(list.map((p) => p.path));
   const states: Record<string, ProjectState> = Object.fromEntries((snap?.projects ?? []).map((s) => [s.path, s]));
+  const { ratings, setRating, pending } = useRatings(dir);
   const stats = useProjectStats(list);
   const runState = dir ? states[dir] : undefined;
   // The project's default model and effort; items without their own setting use it.
@@ -162,6 +164,8 @@ export default function App() {
                     running={runState?.running}
                     actionsSlot={actions}
                     onAnswer={answer}
+                    ratings={ratings}
+                    onRate={setRating}
                   />
                 )}
               </main>
@@ -172,6 +176,9 @@ export default function App() {
           usage={snap?.usage ?? null}
           config={snap?.config ?? null}
           status={dir ? runStatus(runState) : null}
+          ratings={ratings}
+          pending={dir ? pending : null}
+          onRate={setRating}
           onSettings={() => setSettingsOpen(true)}
         />
         {snap && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} config={snap.config} onProjectsChanged={loadProjects} />}

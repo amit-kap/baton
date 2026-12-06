@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { CardSettings } from "./backlog";
+import type { PendingRating, RatingInput, Ratings } from "./ratings";
 
 export interface Project {
   name: string;
@@ -167,3 +168,12 @@ export interface HistorySummary {
   resolved: number;
 }
 export const rebuildHistory = () => invoke<HistorySummary>("rebuild_history");
+
+// ---------- ratings ----------
+
+/** Ratings of Done items by rating key. */
+export const getRatings = (dir: string) => invoke<Ratings>("get_ratings", { dir });
+/** `null` removes the rating. */
+export const setRatingApi = (dir: string, key: string, rating: RatingInput | null) => invoke<void>("set_rating", { dir, key, rating });
+/** The finished run to ask about next, if any. */
+export const pendingRating = (dir: string) => invoke<PendingRating | null>("pending_rating", { dir });

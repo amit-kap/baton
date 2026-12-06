@@ -8,6 +8,7 @@ import { ago, agoLong, elapsed } from "../lib/time";
 import { CardMenuButton, type MenuEntry } from "./CardMenu";
 import { PHASE_LABEL } from "./RunStatus";
 import { LiveGlyph } from "./ui/LiveGlyph";
+import { RatingScale } from "./ui/RatingScale";
 import { TypeIcon } from "./ui/TypeIcon";
 
 interface Props {
@@ -38,6 +39,8 @@ interface Props {
   updated?: number;
   /** One muted line under the text. */
   marker?: { icon: LucideIcon; text: string };
+  /** Done cards: the rating shown on the card. Keys 1 to 5 set it on the focused card, 0 clears it. */
+  rating?: { value: number | null; onRate: (score: number | null) => void };
   /** The menu's entries; `edit` and `answer` open the card's dialog. */
   menu?: (api: { edit: () => void; answer: () => void }) => MenuEntry[];
   /** Delete or Backspace on the focused card. */
@@ -98,6 +101,7 @@ export function CardView({
   created,
   updated,
   marker,
+  rating,
   menu,
   onDelete,
   onOpen,
@@ -144,6 +148,9 @@ export function CardView({
         if (e.key === "Enter") {
           e.preventDefault();
           open();
+        } else if (rating && /^[0-5]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          rating.onRate(e.key === "0" ? null : Number(e.key));
         } else if ((e.key === "Delete" || e.key === "Backspace") && onDelete && !fixed) {
           e.preventDefault();
           onDelete();
@@ -228,8 +235,23 @@ export function CardView({
         </p>
       )}
       {children}
-      {(model || stamp) && (
-        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+      {(model || stamp || rating) && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          {rating && (
+            // The value and the scale share one cell, so showing the scale on hover moves nothing.
+            <div className="grid shrink-0 items-center">
+              {rating.value !== null && (
+                <span title="Your rating" className="col-start-1 row-start-1 px-1 tabular-nums transition-opacity duration-(--duration-fast) group-focus-within/card:opacity-0 group-hover/card:opacity-0">
+                  {rating.value}/5
+                </span>
+              )}
+              <RatingScale
+                value={rating.value}
+                onChange={rating.onRate}
+                className={cn("col-start-1 row-start-1 transition-opacity duration-(--duration-fast) group-focus-within/card:opacity-100 group-hover/card:opacity-100", "opacity-0")}
+              />
+            </div>
+          )}
           {model && (
             <span title={model.explicit ? "Set on this item" : "The project's default"} className={cn("min-w-0 truncate", model.explicit && "font-medium text-foreground/80")}>
               {model.label}
@@ -240,7 +262,7 @@ export function CardView({
               {ago(stamp)}
             </span>
           )}
-        </p>
+        </div>
       )}
       {entries.length > 0 && <CardMenuButton entries={entries} open={menuOpen} onOpenChange={setMenuOpen} />}
     </div>

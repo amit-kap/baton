@@ -5,6 +5,7 @@
 
 use crate::asks;
 use crate::bookkeeping;
+use crate::ratings::{self, PendingRating, RatingInput, Ratings};
 use crate::runlog;
 use crate::runner::{self, ItemRun, Outcome, Settings};
 use serde::{Deserialize, Serialize};
@@ -284,6 +285,7 @@ pub struct Manager {
     slots: (Mutex<usize>, Condvar),
     caffeinate: Mutex<Option<Child>>,
     models_lock: Mutex<()>,
+    ratings_lock: Mutex<()>,
     /// Held from an answer's backlog commit to its log line, and across the reconciler.
     asks_lock: Mutex<()>,
     notify: Box<dyn Fn() + Send + Sync>,
@@ -377,6 +379,11 @@ pub struct Stamp {
     pub at: i64,
 }
 
+fn ratings_file(home: &Path, project: &str) -> PathBuf {
+    let name = Path::new(project).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    home.join("ratings").join(format!("{name}.json"))
+}
+
 fn models_file(home: &Path, project: &str) -> PathBuf {
     let name = Path::new(project).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     home.join("models").join(format!("{name}.json"))
@@ -417,6 +424,7 @@ impl Manager {
             slots: (Mutex::new(0), Condvar::new()),
             caffeinate: Mutex::new(None),
             models_lock: Mutex::new(()),
+            ratings_lock: Mutex::new(()),
             asks_lock: Mutex::new(()),
             notify,
         })
@@ -460,6 +468,42 @@ impl Manager {
         }
         write_json(&path, &all);
         (self.notify)();
+    }
+
+    /// Every rating of a project, by rating key.
+    pub fn get_ratings(&self, project: &str) -> Ratings {
+        let _g = self.ratings_lock.lock().unwrap();
+        read_json(&ratings_file(&self.home, project))
+    }
+
+    /// Store a rating, or with None remove it; validated, one atomic write.
+    pub fn set_rating(&self, project: &str, key: &str, rating: Option<RatingInput>) -> Result<(), String> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err("A rating needs a key".into());
+        }
+        let built = match rating {
+            Some(input) => ratings::build(input, runlog::now())?,
+            None => None,
+        };
+        {
+            let _g = self.ratings_lock.lock().unwrap();
+            let path = ratings_file(&self.home, project);
+            let mut all: Ratings = read_json(&path);
+            match built {
+                Some(r) => all.insert(key.to_string(), r),
+                None => all.remove(key),
+            };
+            write_json(&path, &all);
+        }
+        (self.notify)();
+        Ok(())
+    }
+
+    /// The finished run to ask about next, if any.
+    pub fn pending_rating(&self, project: &str) -> Option<PendingRating> {
+        let all = self.get_ratings(project);
+        ratings::pending(&self.home, Path::new(project), &all, runlog::now())
     }
 
     pub fn card_models(&self, project: &str) -> CardModels {
@@ -1263,6 +1307,28 @@ mod tests {
         m.set_card_model(&p, "a1", None, None).unwrap();
         assert!(!m.card_models(&p).contains_key("A1"));
         assert!(m.card_models(&p).contains_key("A2"));
+    }
+
+    #[test]
+    fn ratings_store_validate_and_clear() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Manager::new(tmp.path().join("home"), String::new(), Box::new(|| {}));
+        let p = tmp.path().join("projects/demo").to_string_lossy().to_string();
+        assert!(m.get_ratings(&p).is_empty());
+        let input = RatingInput { score: Some(4), note: Some("good".into()), tag: Some("wrong look".into()), ..Default::default() };
+        m.set_rating(&p, "D1", Some(input)).unwrap();
+        m.set_rating(&p, "commit:abc1234", Some(RatingInput { skipped: true, ..Default::default() })).unwrap();
+        let all = m.get_ratings(&p);
+        assert_eq!((all["D1"].score, all["D1"].note.as_deref(), all["D1"].tag.as_deref()), (Some(4), Some("good"), Some("wrong look")));
+        assert!(all["D1"].at > 0 && all["commit:abc1234"].skipped);
+        assert!(tmp.path().join("home/ratings/demo.json").exists());
+        assert!(!tmp.path().join("home/ratings/demo.json.tmp").exists());
+        assert!(m.set_rating(&p, "D1", Some(RatingInput { score: Some(9), ..Default::default() })).is_err());
+        assert!(m.set_rating(&p, "D1", Some(RatingInput { score: Some(3), tag: Some("meh".into()), ..Default::default() })).is_err());
+        assert_eq!(m.get_ratings(&p)["D1"].score, Some(4));
+        m.set_rating(&p, "D1", None).unwrap();
+        assert!(!m.get_ratings(&p).contains_key("D1"));
+        assert!(m.get_ratings(&p).contains_key("commit:abc1234"));
     }
 
     #[test]

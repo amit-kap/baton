@@ -14,6 +14,7 @@ import {
 } from "@amit-kap/glaze/components/alert-dialog";
 import { Input } from "@amit-kap/glaze/components/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@amit-kap/glaze/components/input-group";
+import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { cn } from "@amit-kap/glaze/lib/utils";
 import {
   TYPES,
@@ -34,11 +35,13 @@ import {
   cardKey,
   formatCreated,
 } from "../lib/backlog";
+import { RATING_TAGS, type Rating, type RatingPatch, type Ratings } from "../lib/ratings";
 import { agoLong } from "../lib/time";
 import { EffortSelect, ModelSelect, OptionSelect, capital } from "./ModelSelects";
 import { PHASE_LABEL } from "./RunStatus";
 import { Elapsed, STAGES, Stepper, stageOf } from "./CardView";
 import { LiveGlyph } from "./ui/LiveGlyph";
+import { RatingScale } from "./ui/RatingScale";
 import { TypeIcon, typeLabel } from "./ui/TypeIcon";
 
 /** Where a triaged card lands unless Amit picks another group. */
@@ -65,6 +68,8 @@ export type DialogTarget =
       body: string;
       notes: string[];
       setting?: Setting;
+      /** A Done entry's rating key: the dialog then rates it. */
+      ratingKey?: string;
       created?: number;
       updated?: number;
       /** Set while the card is running: adds the live panel. */
@@ -87,6 +92,9 @@ interface Props {
   /** An Open card's place in the run order, by `card.key`; 1 runs next. */
   order?: Record<string, number>;
   columnTitle: (column: ColumnId) => string;
+  /** Ratings of Done items by rating key, and how to change one (`null` removes it). */
+  ratings?: Ratings;
+  onRate?: (key: string, patch: RatingPatch | null) => void;
   onClose: () => void;
   /** `setting` is set only when the model or effort changed. */
   /** Resolves true when everything was written. */
@@ -122,7 +130,7 @@ const targetKey = (t: DialogTarget) => (t.kind === "new" ? "new" : t.kind === "v
 type Inner = Props & { guard: RefObject<(() => void) | null> };
 
 function Content({ target, ...rest }: Inner & { target: DialogTarget }) {
-  if (target.kind === "view") return <ViewBody target={target} onClose={rest.onClose} guard={rest.guard} />;
+  if (target.kind === "view") return <ViewBody target={target} onClose={rest.onClose} guard={rest.guard} ratings={rest.ratings} onRate={rest.onRate} />;
   if (target.kind === "new") return <NewBody onClose={rest.onClose} onAdd={rest.onAdd} guard={rest.guard} />;
   if (target.kind === "proposal") return <ProposalBody target={target} {...rest} />;
   return <EditBody target={target} {...rest} />;
@@ -394,9 +402,21 @@ const saveKey = (run: () => void) => (e: React.KeyboardEvent) => {
 
 // ----- read only -----
 
-function ViewBody({ target, onClose, guard }: { target: Extract<DialogTarget, { kind: "view" }>; onClose: () => void; guard: RefObject<(() => void) | null> }) {
+function ViewBody({
+  target,
+  onClose,
+  guard,
+  ratings,
+  onRate,
+}: {
+  target: Extract<DialogTarget, { kind: "view" }>;
+  onClose: () => void;
+  guard: RefObject<(() => void) | null>;
+  ratings?: Ratings;
+  onRate?: (key: string, patch: RatingPatch | null) => void;
+}) {
   guard.current = null;
-  const { running, setting } = target;
+  const { running, setting, ratingKey } = target;
   return (
     <Shell
       status={statusOfName(target.column)}
@@ -442,6 +462,7 @@ function ViewBody({ target, onClose, guard }: { target: Extract<DialogTarget, { 
         </p>
       )}
       <Notes notes={target.notes} />
+      {ratingKey && onRate && <RatingFields rating={ratings?.[ratingKey]} onRate={(patch) => onRate(ratingKey, patch)} />}
       {(target.type || setting) && (
         <Properties>
           {target.type && (
@@ -465,6 +486,41 @@ function ViewBody({ target, onClose, guard }: { target: Extract<DialogTarget, { 
         </Properties>
       )}
     </Shell>
+  );
+}
+
+/** The score, an optional note and one optional tag of a Done item. Each change is saved at once. */
+function RatingFields({ rating, onRate }: { rating?: Rating; onRate: (patch: RatingPatch) => void }) {
+  const [note, setNote] = useState(rating?.note ?? "");
+  return (
+    <div className="flex flex-col gap-2">
+      <Properties>
+        <Property id="prop-rating" label="Rating">
+          <RatingScale value={rating?.score} onChange={(score) => onRate({ score })} />
+        </Property>
+        <Property id="prop-tag" label="Tag">
+          <OptionSelect
+            quiet
+            id="prop-tag"
+            labelledBy="prop-tag-label"
+            label="Tag"
+            value={rating?.tag ?? ""}
+            options={["", ...RATING_TAGS]}
+            format={(t) => t || "No tag"}
+            onChange={(tag) => onRate({ tag })}
+          />
+        </Property>
+      </Properties>
+      <Textarea
+        dir="auto"
+        aria-label="Rating note"
+        placeholder="Add a note"
+        rows={2}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        onBlur={() => note.trim() !== (rating?.note ?? "") && onRate({ note: note.trim() })}
+      />
+    </div>
   );
 }
 

@@ -8,8 +8,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/compone
 import { cn } from "@amit-kap/glaze/lib/utils";
 import { runnerRefreshUsage, type Config, type Usage, type Window } from "../lib/api";
 import { errorToast } from "../lib/notify";
+import { nextAsk, ratingKeyFor, type PendingRating, type RatingPatch, type Ratings } from "../lib/ratings";
 import { clock, nowSeconds } from "../lib/time";
 import { StatusLabel, type Status } from "./RunStatus";
+import { RatingScale } from "./ui/RatingScale";
 
 declare const __BUILD__: string;
 
@@ -18,7 +20,49 @@ interface Props {
   config: Config | null;
   /** What the open project's runner says: its state, why it is blocked, or how its last run ended. */
   status: Status | null;
+  /** The open project's ratings and the run to ask about next. */
+  ratings?: Ratings;
+  pending?: PendingRating | null;
+  onRate?: (key: string, patch: RatingPatch | null) => void;
   onSettings: () => void;
+}
+
+/**
+ * Asks once about a finished run: its rating, or Skip. Then, if it says it fixes an earlier
+ * item, whether to lower that item's rating. Neutral: no hue, a low value is not an alarm.
+ */
+function RatePrompt({ ratings, pending, onRate }: { ratings: Ratings; pending: PendingRating | null; onRate: (key: string, patch: RatingPatch | null) => void }) {
+  const ask = nextAsk(pending, ratings);
+  if (!ask) return null;
+  if (ask.kind === "rate") {
+    return (
+      <div role="group" aria-label={`Rate ${ask.item}`} className="mr-2 flex min-w-0 items-center gap-1">
+        <span className="shrink-0 font-medium">
+          Rate <span className="font-mono">{ask.item}</span>?
+        </span>
+        <RatingScale size="icon" value={null} onChange={(score) => score !== null && onRate(ask.item, { score })} />
+        <Button variant="ghost" onClick={() => onRate(ask.item, { skipped: true })}>
+          Skip
+        </Button>
+      </div>
+    );
+  }
+  const offered = [...(ratings[ratingKeyFor(ratings, ask.item)]?.fixOffered ?? []), ask.old];
+  const done = (lower: number | null) => {
+    if (lower !== null) onRate(ask.old, { score: lower });
+    onRate(ask.item, { fixOffered: offered });
+  };
+  return (
+    <div role="group" aria-label={`${ask.item} fixes ${ask.old}`} className="mr-2 flex min-w-0 items-center gap-1">
+      <span className="shrink-0 font-medium">
+        <span className="font-mono">{ask.item}</span> fixes <span className="font-mono">{ask.old}</span>. Lower <span className="font-mono">{ask.old}</span>?
+      </span>
+      <RatingScale size="icon" value={null} scores={[1, 2]} onChange={(score) => score !== null && done(score)} />
+      <Button variant="ghost" onClick={() => done(null)}>
+        Keep
+      </Button>
+    </div>
+  );
 }
 
 /**
@@ -64,7 +108,7 @@ const THEMES: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
 ];
 
 /** The strip along the window's bottom: plan usage on the left; the open project's message, theme and settings on the right. */
-export function StatusBar({ usage, config, status, onSettings }: Props) {
+export function StatusBar({ usage, config, status, ratings = {}, pending = null, onRate, onSettings }: Props) {
   const { mode, setMode } = useTheme();
   const [busy, setBusy] = useState(false);
   const refresh = async () => {
@@ -96,6 +140,7 @@ export function StatusBar({ usage, config, status, onSettings }: Props) {
         </div>
       )}
       <div className="ml-auto flex min-w-0 items-center gap-1">
+        {onRate && <RatePrompt ratings={ratings} pending={pending} onRate={onRate} />}
         {status && <StatusLabel status={status} className="mr-2" />}
         <DropdownMenu>
           <Tooltip>

@@ -149,6 +149,10 @@ Buttons in a bar (top bar, sidebar toolbar, column header, status bar, dialog he
 
 A card shows only: run order (Open column only), type icon, ID, title, model and effort, and age since last update. The item dialog carries everything else; do not add facts to the card.
 
+A Done card adds one thing: its rating, at the start of the footer row. It is neutral. Unrated, nothing shows until the card is hovered or focused, when the scale 1 to 5 (1 bad, 5 good) appears. Once rated, only the value shows (`4/5`, tabular); hover or focus swaps it for the scale so it can be changed, and nothing moves. A low value is not red. Keys 1 to 5 rate the focused card and 0 clears it. The Done item dialog has the same scale, an optional note and one optional tag.
+
+After a run lands, the status bar asks once, on its right side, `Rate D7?` with the five values and Skip. If the item says it fixes an earlier one, it then asks `D9 fixes D7. Lower D7?` with 1, 2 and Keep. Both are neutral and never asked again.
+
 The item dialog is one column. The header has the status pill, the ID, the run order, the dates and Close. Then the title at heading size and the text, both edited in place with no box around them. Then one row of properties (type, group, model, effort), each a quiet select beside its name. Actions sit in the footer; a read-only item has no footer. The only boxed field is the answer to a question.
 
 Usage is a thin neutral bar with a tick at the hold level, the percentage, and the reset time.

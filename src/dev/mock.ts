@@ -9,7 +9,8 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import type { Config, Current, Mode, Project, ProjectState, Stamp, Usage } from "../lib/api";
-import { deleteCard, parseBacklog } from "../lib/backlog";
+import { deleteCard, parseBacklog, parseChangelog } from "../lib/backlog";
+import { mergeRating, type PendingRating, type RatingInput, type Ratings } from "../lib/ratings";
 
 const now = () => Math.floor(Date.now() / 1000);
 const scene = new URLSearchParams(location.search).get("scene") ?? "";
@@ -252,6 +253,7 @@ const created: Record<string, Record<string, number>> = {
   [`${ROOT}/duet`]: { C25: now() - 86400 * 3, C27: now() - 86400 * 2, C28: now() - 3600 * 30, C29: now() - 3600 * 5, S15: now() - 86400 * 12, U23: now() - 86400 * 4, U25: now() - 86400, T4: now() - 86400 * 6, C24: now() - 86400 * 8 },
 };
 const updated: Record<string, Record<string, Stamp>> = {};
+const ratings: Record<string, Ratings> = {};
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -345,6 +347,24 @@ const commands: Record<string, (a: Args) => unknown> = {
   card_created: ({ dir }) => created[dir] ?? {},
   record_created: ({ dir, entries }) => {
     created[dir] = { ...entries, ...(created[dir] ?? {}) };
+  },
+  get_ratings: ({ dir }) => ratings[dir] ?? {},
+  set_rating: ({ dir, key, rating }) => {
+    const all = (ratings[dir] ??= {});
+    const input = rating as RatingInput | null;
+    const next = input && mergeRating(undefined, input);
+    if (next) all[key] = { ...next, at: now() };
+    else delete all[key];
+    changed();
+  },
+  // The newest Done item with an ID, with the next one as the earlier item it "fixes", until rated or skipped.
+  pending_rating: ({ dir }): PendingRating | null => {
+    const [first, second] = parseChangelog(boards[dir]?.changelog ?? "").filter((e) => e.id);
+    if (!first?.id) return null;
+    const mine = (ratings[dir] ?? {})[first.id];
+    const old = second?.id;
+    const fixes = old && (ratings[dir]?.[old]?.score ?? 0) >= 3 && !mine?.fixOffered?.includes(old) ? [old] : [];
+    return !mine || fixes.length ? { item: first.id, fixes } : null;
   },
   card_updated: ({ dir }) => updated[dir] ?? {},
   record_updated: ({ dir, entries, drop }) => {

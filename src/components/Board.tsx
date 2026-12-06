@@ -68,6 +68,7 @@ import { useCardModels } from "../lib/useCardModels";
 import { useCardCreated } from "../lib/useCardCreated";
 import { useCardUpdated } from "../lib/useCardUpdated";
 import { LiveGlyph } from "./ui/LiveGlyph";
+import type { Ratings, RatingPatch } from "../lib/ratings";
 import { CardView } from "./CardView";
 import { CardDialog, type DialogTarget, type Setting, type Spot } from "./CardDialog";
 import { SuggestDialog, type Suggestions } from "./SuggestDialog";
@@ -88,6 +89,9 @@ interface Props {
   /** Where in the top bar the board's own button goes. */
   actionsSlot?: HTMLElement | null;
   onAnswer?: (id: string, answer: string) => Promise<void>;
+  /** Ratings of Done items by rating key, and how to change one (`null` removes it). */
+  ratings?: Ratings;
+  onRate?: (key: string, patch: RatingPatch | null) => void;
 }
 
 interface Drop {
@@ -171,8 +175,9 @@ const QUESTION = /^\s*[-*+] Question:/i;
 const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-status" />;
 
 const NONE: Current[] = [];
+const NO_RATINGS: Ratings = {};
 
-export function Board({ backlog, changelog, apply, dir, onStopNow, running = NONE, actionsSlot = null, onAnswer }: Props) {
+export function Board({ backlog, changelog, apply, dir, onStopNow, running = NONE, actionsSlot = null, onAnswer, ratings = NO_RATINGS, onRate }: Props) {
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
   const done = useMemo(() => (changelog ? parseChangelog(changelog, Infinity) : []), [changelog]);
   const finished = useMemo(() => (changelog ? doneStats(changelog) : { total: 0, today: 0, week: 0 }), [changelog]);
@@ -329,7 +334,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
   };
 
   const openDone = (d: DoneEntry) =>
-    setDialog({ kind: "view", id: d.id, type: d.type, column: "Done", title: d.title ?? d.text, body: d.title ? d.text : "", notes: [], created: d.id ? created[d.id] : undefined });
+    setDialog({ kind: "view", id: d.id, type: d.type, column: "Done", title: d.title ?? d.text, body: d.title ? d.text : "", notes: [], created: d.id ? created[d.id] : undefined, ratingKey: d.ratingKey });
 
   /** Resolves true when everything was written, so the dialog may close. */
   const saveEdit = async (card: Card, edit: CardEdit, withBody: boolean, setting: Setting | null): Promise<boolean> => {
@@ -599,7 +604,17 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
       <div role="list" className={LIST}>
         {done.length === 0 && <Empty />}
         {done.map((d) => (
-          <CardView key={d.key} id={d.id} type={d.type} title={d.title} text={d.text} readOnly created={d.id ? created[d.id] : undefined} onOpen={() => openDone(d)} />
+          <CardView
+            key={d.key}
+            id={d.id}
+            type={d.type}
+            title={d.title}
+            text={d.text}
+            readOnly
+            created={d.id ? created[d.id] : undefined}
+            rating={onRate ? { value: ratings[d.ratingKey]?.score ?? null, onRate: (score) => onRate(d.ratingKey, { score }) } : undefined}
+            onOpen={() => openDone(d)}
+          />
         ))}
       </div>
     </section>
@@ -648,6 +663,8 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
         onClose={closeDialog}
         onSave={saveEdit}
         onAnswer={onAnswer}
+        ratings={ratings}
+        onRate={onRate}
         onDelete={remove}
         onTriage={async (card, edit) => {
           let target = card;

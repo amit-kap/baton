@@ -4,6 +4,7 @@
 mod backfill;
 mod bookkeeping;
 mod created;
+mod ratings;
 mod ship;
 pub mod asks;
 pub mod manager;
@@ -444,6 +445,24 @@ fn card_models(m: State<Arc<Manager>>, dir: String) -> manager::CardModels {
     m.card_models(&dir)
 }
 
+/// Every rating of a project, by rating key.
+#[tauri::command]
+fn get_ratings(m: State<Arc<Manager>>, dir: String) -> ratings::Ratings {
+    m.get_ratings(&dir)
+}
+
+/// Rates a Done item; `rating: null` removes the rating.
+#[tauri::command]
+fn set_rating(m: State<Arc<Manager>>, dir: String, key: String, rating: Option<ratings::RatingInput>) -> Result<(), String> {
+    m.set_rating(&dir, &key, rating)
+}
+
+/// The finished run Baton should ask about next, if any.
+#[tauri::command]
+fn pending_rating(m: State<Arc<Manager>>, dir: String) -> Option<ratings::PendingRating> {
+    m.pending_rating(&dir)
+}
+
 /// When each card was created: git history of backlog.md, overlaid by Baton's own records.
 #[tauri::command]
 async fn card_created(m: State<'_, Arc<Manager>>, dir: String) -> Result<created::Created, String> {
@@ -579,6 +598,9 @@ pub fn run() {
             triage,
             suggest_models,
             card_models,
+            get_ratings,
+            set_rating,
+            pending_rating,
             card_created,
             record_created,
             set_card_model,
