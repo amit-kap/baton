@@ -9,11 +9,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-- [ ] **R6** `feat` Never write the build number into concept.md
-  Today `set_build` (`src-tauri/src/runner.rs`, two call sites) writes "X.Y (build N)" into `version:` on every bookkeeping commit. The contract (`_process/develop.md`, Version) says the build number is never stored in any file.
-  Stop writing it: a bookkeeping commit leaves `version:` as it is. If the value still holds "(build N)", clean it back to the bare version in that commit.
-  Show it live instead: the top bar shows "<version> (build N)", where N is `git rev-list --count main`, read when the project loads and after each landing.
-  Done when: tests show `version: 1.0` stays unchanged and `1.0 (build 148)` becomes `1.0`; the top bar shows the live count; `open` and `updated` are still written.
 - [ ] **R7** `chore` Stop reading kind and phase
   The contract has no `kind` and no `phase` in the concept header. `find_projects` and the added-projects path (`src-tauri/src/lib.rs`) still read both into `Project`.
   Remove both fields from the struct, the scan, the TypeScript type, the mock data and any screen that shows them.
