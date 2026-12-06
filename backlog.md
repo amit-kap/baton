@@ -9,6 +9,9 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
+- [ ] **V1** `feat` Show version and build in the app
+  Show "Baton 0.1 (build N)" in its About box (the bracketed number there is the build number, not a copy of the version). The version is `MAJOR.MINOR` from `concept.md` (manifests get `MAJOR.MINOR.0`); the build number is `git rev-list --count main`, computed at build time and never stored (`_process/develop.md` section 6).
+
 ### Design pass
 Work in this order: D1 decides what the rest fixes, and D5 polishes only what is final. Skills are in `~/Personal/SharedContext/Skills/`.
 
@@ -16,3 +19,5 @@ Work in this order: D1 decides what the rest fixes, and D5 polishes only what is
 
 ## Parked
 - Replace `map.html`: ideas, research and develop in one app. After usage and several projects work.
+
+## Milestones

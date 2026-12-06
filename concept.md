@@ -2,7 +2,7 @@
 name: Baton
 status: develop
 kind: tool
-version: build 107
+version: 0.1 (build 107)
 open: 1
 track: personal
 platform: macos
@@ -46,3 +46,4 @@ AMIT SAYS (2026-12-03): a simple UI to automate and speed up the development pro
 - 2026-12-03: Done means merged and pushed: Baton pushes to `main` automatically after verify; no pull requests; each project's `AGENTS.md` gets a standard `Verify:` line (AMIT SAYS: "the whole purpose is automation").
 - 2026-12-03: Each project is Running (Baton owns backlog, merges, pushes; manual sessions add items through Baton's Inbox) or Paused (Amit's regular git flow; Baton only shows the board). Details in `docs/runner-design.md`, section 3.
 - 2026-12-03: "build it": moved to the top of Projects as a tool; README, backlog and git repo added.
+- 2026-12-06: Version 0.1 (build 107): every develop item has a version and shows it with the build number (`_process/develop.md` section 6).
