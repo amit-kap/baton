@@ -239,6 +239,14 @@ struct Finished {
     outcome: Result<Outcome, String>,
 }
 
+/// What wakes a project loop that is waiting with items in flight.
+enum Wake {
+    /// An item's thread is done.
+    Finished(Finished),
+    /// Look for an item again: backlog.md changed, or more items may run at once.
+    Look,
+}
+
 /// Why a project run ends once its last in-flight item is out.
 enum End {
     Fail(String),
@@ -265,9 +273,28 @@ enum Pick {
     Empty,
 }
 
-/// How often the loop looks again while items run (for a raised `max_items`
-/// or new cards); an item ending wakes it at once.
+/// How often the loop looks again while items run and a usage hold keeps new
+/// ones from starting. Otherwise it sleeps until an item ends, backlog.md
+/// changes or more items may run at once (`Wake`).
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+/// Send `Wake::Look` whenever the project's backlog.md is written. None if the
+/// folder cannot be watched: the loop then waits for items to end.
+fn watch_backlog(dir: &Path, tx: mpsc::Sender<Wake>) -> Option<notify::RecommendedWatcher> {
+    use notify::Watcher;
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(event) = res else { return };
+        if event.kind.is_access() {
+            return;
+        }
+        if event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == "backlog.md")) {
+            let _ = tx.send(Wake::Look);
+        }
+    })
+    .ok()?;
+    watcher.watch(dir, notify::RecursiveMode::NonRecursive).ok()?;
+    Some(watcher)
+}
 
 // ---------- the manager ----------
 
@@ -275,6 +302,8 @@ struct Live {
     state: ProjectState,
     pause: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    /// Wakes the project's loop while it runs.
+    wake: Option<mpsc::Sender<Wake>>,
 }
 
 pub struct Manager {
@@ -291,6 +320,8 @@ pub struct Manager {
     /// Held from an answer's backlog commit to its log line, and across the reconciler.
     asks_lock: Mutex<()>,
     notify: Box<dyn Fn() + Send + Sync>,
+    /// How many times a loop has looked in Open (git and the backlog); tests read it.
+    picks: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Serialize)]
@@ -430,6 +461,7 @@ impl Manager {
             rules_lock: Mutex::new(()),
             asks_lock: Mutex::new(()),
             notify,
+            picks: Default::default(),
         })
     }
 
@@ -638,7 +670,7 @@ impl Manager {
             state.max_items = clamp_items(state.max_items);
             state.upgrade();
             state.path = project.to_string();
-            Live { state, pause: Arc::new(AtomicBool::new(false)), stop: Arc::new(AtomicBool::new(false)) }
+            Live { state, pause: Arc::new(AtomicBool::new(false)), stop: Arc::new(AtomicBool::new(false)), wake: None }
         });
         let out = f(live);
         write_json(&state_file(&self.home, project), &live.state);
@@ -671,6 +703,14 @@ impl Manager {
     /// How many items a project may work on at once; stored with its state, clamped to 1..=3.
     pub fn set_max_items(&self, project: &str, max_items: usize) {
         self.update(project, |s| s.max_items = clamp_items(max_items));
+        self.look_again(project);
+    }
+
+    /// Wake the project's loop, if it is running, to look for an item.
+    fn look_again(&self, project: &str) {
+        if let Some(tx) = self.projects.lock().unwrap().get(project).and_then(|l| l.wake.clone()) {
+            let _ = tx.send(Wake::Look);
+        }
     }
 
     // ----- updated stamps -----
@@ -975,8 +1015,11 @@ impl Manager {
             }
         }
 
-        let (tx, rx) = mpsc::channel::<Finished>();
-        std::thread::scope(|scope| loop {
+        let (tx, rx) = mpsc::channel::<Wake>();
+        self.with_live(project, |l| l.wake = Some(tx.clone()));
+        let _watch = watch_backlog(&path, tx.clone());
+        let mut held = false;
+        let result = std::thread::scope(|scope| loop {
             if run.busy.is_empty() {
                 match run.end.take() {
                     Some(End::Fail(e)) => return Err(e),
@@ -992,7 +1035,9 @@ impl Manager {
                 }
             }
             if run.end.is_none() && !pause.load(Ordering::SeqCst) && run.busy.len() < self.max_items(project) {
-                match self.pick(project, &path, &run, &pause) {
+                let picked = self.pick(project, &path, &run, &pause);
+                held = matches!(picked, Ok(Pick::Held));
+                match picked {
                     Ok(Pick::Item(item)) => {
                         // The project holds one slot while anything is in flight.
                         if run.busy.is_empty() && !self.take_slot(project, &pause) {
@@ -1003,7 +1048,7 @@ impl Manager {
                         scope.spawn(move || {
                             let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| self.run_one(project, path, &item.id, attempt, stop)))
                                 .unwrap_or_else(|_| Err("the run crashed".into()));
-                            let _ = tx.send(Finished { id: item.id, attempt, outcome });
+                            let _ = tx.send(Wake::Finished(Finished { id: item.id, attempt, outcome }));
                         });
                         continue;
                     }
@@ -1021,10 +1066,20 @@ impl Manager {
             if run.busy.is_empty() {
                 continue;
             }
-            if let Ok(done) = rx.recv_timeout(LOOK_AGAIN) {
-                self.reap(project, &path, &stop, &mut run, done);
+            // Only a usage hold is looked at again on a timer; anything else
+            // that could start an item sends a wake.
+            let woke = if held { rx.recv_timeout(LOOK_AGAIN).ok() } else { rx.recv().ok() };
+            let mut done = Vec::new();
+            done.extend(woke);
+            done.extend(rx.try_iter());
+            for wake in done {
+                if let Wake::Finished(f) = wake {
+                    self.reap(project, &path, &stop, &mut run, f);
+                }
             }
-        })
+        });
+        self.with_live(project, |l| l.wake = None);
+        result
     }
 
     /// Read each time round, so a change applies at the next pick. A plain
@@ -1063,6 +1118,7 @@ impl Manager {
             }
             return Ok(Pick::Held);
         }
+        self.picks.fetch_add(1, Ordering::SeqCst);
         runner::commit_backlog(path).map_err(|e| format!("Could not commit backlog.md: {e}"))?;
         self.reconcile(project);
         let backlog = runner::main_backlog(path)?;
@@ -1743,6 +1799,33 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         for e in fs::read_dir(marks).unwrap() {
             let name = e.unwrap().file_name().to_string_lossy().to_string();
             assert!(!name.starts_with("twice-") && !name.starts_with("alone-") && !name.starts_with("in-"), "{name}");
+        }
+    }
+
+    /// With a free place and nothing to pick, the loop does not look at git
+    /// again until backlog.md changes; a new card then starts at once.
+    #[test]
+    fn an_idle_place_waits_for_a_backlog_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, marks) = demo(tmp.path(), "demo", &["A1"], "true");
+        let p = project.to_string_lossy().to_string();
+        let m = manager(tmp.path(), stand_in(&marks, &until(r#"[ -e "$M/go" ]"#)), 2, &p);
+        m.start(&p).unwrap();
+        wait_for(|| marks.join("started-A1").exists());
+        std::thread::sleep(Duration::from_millis(300));
+        let picks = m.picks.load(Ordering::SeqCst);
+        std::thread::sleep(LOOK_AGAIN * 2);
+        assert_eq!(m.picks.load(Ordering::SeqCst), picks, "no looking while nothing changed");
+        let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
+        fs::write(project.join("backlog.md"), backlog.replace("## Parked", "- [ ] **A2** `feat` item A2\n\n## Parked")).unwrap();
+        let asked = std::time::Instant::now();
+        wait_for(|| marks.join("started-A2").exists());
+        assert!(asked.elapsed() < Duration::from_secs(10), "the new card started on the change");
+        fs::write(marks.join("go"), "").unwrap();
+        wait_for(|| !m.is_running(&p));
+        assert_clean_marks(&marks);
+        for id in ["A1", "A2"] {
+            assert!(runner::landed(&project, id), "{id} landed");
         }
     }
 
