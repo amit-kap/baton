@@ -1802,6 +1802,119 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         }
     }
 
+    /// R8: items at once with real Claude sessions (Haiku, low effort) on a
+    /// throwaway project. Run by hand; it spends usage:
+    /// `cargo test --manifest-path src-tauri/Cargo.toml real_sessions -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_sessions_items_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        // R8_CASE=3 runs only the Blocked case.
+        let only_blocked = std::env::var("R8_CASE").as_deref() == Ok("3");
+        let project = tmp.path().join("projects/real");
+        fs::create_dir_all(&project).unwrap();
+        sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
+        fs::write(project.join("AGENTS.md"), "Verify: `true`\n\nA test project. Do only what the item says.\n").unwrap();
+        let item = |id: &str| format!("- [ ] **{id}** `chore` Write {id}.txt\n  Create the file `{id}.txt` containing the single line `{id}`. Change nothing else.\n");
+        let all: &[&str] = if only_blocked { &["A3", "A4"] } else { &["A1", "A2", "A3", "A4"] };
+        let open: String = all.iter().map(|id| item(id)).collect();
+        fs::write(project.join("backlog.md"), format!("## Open items\n{open}\n## In progress\n\n## Needs input\n\n## Parked\n")).unwrap();
+        fs::write(project.join("changelog.md"), "# Changelog\n\n## Unreleased\n").unwrap();
+        sh(&project, "git add -A && git commit -qm init");
+        let p = project.to_string_lossy().to_string();
+        let m = Manager::new(tmp.path().join("home"), std::env::var("PATH").unwrap(), Box::new(|| {}));
+        m.set_card_model(&p, PROJECT_KEY, Some("haiku".into()), Some("low".into())).unwrap();
+        m.set_max_items(&p, 2);
+        let state = |m: &Arc<Manager>| m.snapshot(&[p.clone()]).projects.into_iter().find(|s| s.path == p).unwrap();
+        let ids = |s: &ProjectState| s.running.iter().map(|c| c.item_id.clone()).collect::<Vec<_>>();
+        let landed = |id: &str| runner::landed(&project, id);
+        let wait = |what: &str, secs: u64, mut done: Box<dyn FnMut() -> bool + '_>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+            while !done() {
+                if std::time::Instant::now() > deadline {
+                    let s = state(&m);
+                    eprintln!("state: {}", serde_json::to_string_pretty(&s).unwrap());
+                    eprintln!("main: {}", runner::git_run(&project, &["log", "--oneline", "-8", "main"]).unwrap_or_default());
+                    eprintln!("status: {}", runner::git_run(&project, &["status", "--short"]).unwrap_or_default());
+                    let runs = tmp.path().join("home");
+                    eprintln!("home files: {}", String::from_utf8_lossy(&Command::new("find").arg(&runs).output().unwrap().stdout));
+                    panic!("timed out waiting for {what}");
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            eprintln!("ok: {what}");
+        };
+
+        if !only_blocked {
+        // 1. Two items in flight, then Stop now.
+        m.start(&p).unwrap();
+        wait("two in flight", 120, Box::new(|| state(&m).running.len() == 2));
+        assert_eq!(ids(&state(&m)), ["A1", "A2"]);
+        wait("an agent working", 180, Box::new(|| state(&m).running.iter().any(|c| c.phase == "agent")));
+        std::thread::sleep(Duration::from_secs(3));
+        eprintln!("   phases at Stop now: {:?}", state(&m).running.iter().map(|c| (c.item_id.clone(), c.phase.clone())).collect::<Vec<_>>());
+        let stopped_at = std::time::Instant::now();
+        m.stop_now(&p);
+        wait("Stop now ends the run", 60, Box::new(|| !m.is_running(&p)));
+        eprintln!("   Stop now took {:?}", stopped_at.elapsed());
+        let s = state(&m);
+        assert_eq!(s.mode, Mode::Stopped);
+        assert!(s.running.is_empty() && s.current.is_none(), "{:?}", s.running);
+        assert!(!landed("A1") && !landed("A2"), "nothing landed");
+        assert!(s.attempts.get("A1").copied().unwrap_or(0) == 0, "Stop is not an attempt: {:?}", s.attempts);
+        let strays = Command::new("pgrep").args(["-f", &runner::worktree_root(&project).to_string_lossy()]).output().unwrap();
+        assert!(String::from_utf8_lossy(&strays.stdout).trim().is_empty(), "no agent left running");
+
+        // 2. A usage hold while two run: both finish, nothing new starts.
+        m.start(&p).unwrap();
+        wait("two in flight again", 120, Box::new(|| state(&m).running.len() == 2));
+        assert_eq!(ids(&state(&m)), ["A1", "A2"], "the stopped items run first");
+        let before = Config { ..m.config.lock().unwrap().clone() };
+        m.set_config(Config { five_hour_hold: 0.0, weekly_hold: 0.0, ..before.clone() });
+        wait("A1 and A2 land", 600, Box::new(|| landed("A1") && landed("A2")));
+        wait("the hold shows", 60, Box::new(|| state(&m).mode == Mode::WaitingLimit));
+        let s = state(&m);
+        eprintln!("   hold message: {:?}", s.message);
+        assert!(s.running.is_empty(), "A3 did not start: {:?}", s.running);
+        assert!(s.message.as_deref().unwrap_or("").starts_with("Holding"), "{:?}", s.message);
+        m.pause(&p);
+        wait("pause ends the hold", 30, Box::new(|| !m.is_running(&p)));
+        m.set_config(before);
+        }
+
+        // 3. Two Blocked items: the folder has uncommitted changelog edits.
+        let changelog = project.join("changelog.md");
+        let clean = fs::read_to_string(&changelog).unwrap();
+        fs::write(&changelog, format!("{clean}- by hand, not committed\n")).unwrap();
+        m.start(&p).unwrap();
+        wait("A3 and A4 in flight", 120, Box::new(|| state(&m).running.len() == 2));
+        // A Blocked project still counts as running (it waits on the folder).
+        wait("the run ends blocked", 600, Box::new(|| {
+            let s = state(&m);
+            s.mode == Mode::Blocked && s.running.is_empty()
+        }));
+        let s = state(&m);
+        eprintln!("   blocked: {:?} {:?}", s.blocked_item, s.message);
+        assert_eq!(s.mode, Mode::Blocked);
+        let first = s.blocked_item.clone().expect("one item waits as Blocked");
+        let second = if first == "A3" { "A4" } else { "A3" };
+        assert!(!landed("A3") && !landed("A4"));
+        let open_ids = bookkeeping::first_open_item(&runner::main_backlog(&project).unwrap(), &[first.clone()]).map(|i| i.id);
+        assert_eq!(open_ids.as_deref(), Some(second), "the second is back in Open");
+        // Clearing the folder lets the waiting one land and the second run again.
+        fs::write(&changelog, clean).unwrap();
+        m.start(&p).unwrap();
+        wait("both land after the folder is clean", 600, Box::new(|| !m.is_running(&p)));
+        let s = state(&m);
+        assert_eq!(s.mode, Mode::Stopped, "{:?}", s.message);
+        assert!(s.blocked_item.is_none());
+        for &id in all {
+            assert!(landed(id), "{id} landed");
+            assert_eq!(fs::read_to_string(project.join(format!("{id}.txt"))).unwrap_or_default().trim(), id);
+        }
+        eprintln!("R8: all cases behaved");
+    }
+
     /// With a free place and nothing to pick, the loop does not look at git
     /// again until backlog.md changes; a new card then starts at once.
     #[test]
