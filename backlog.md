@@ -7,7 +7,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 
 ## Open items
 
-### Design pass
 ## In progress
 
 ## Needs input
