@@ -8,10 +8,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ## Open items
 
 ### Design pass
-### Runner
-- [ ] **R8** `chore` Test items at once with real sessions
-  Items at once is tested with fake agents only. Run it once with real Claude sessions: two items in flight, then Stop now, a usage hold, and two Blocked items. Done when each case behaves as `docs/runner-design.md` says, or the gaps are in the Inbox.
-
 ## In progress
 
 ## Needs input

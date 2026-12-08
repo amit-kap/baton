@@ -5,6 +5,7 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 Earlier entries were filled in from git history on 2026-12-03.
 
 ## Unreleased
+- **R8** `chore` Test items at once with real sessions: two in flight then Stop now (both end in about 1 s, nothing lands, no attempt counted), a usage hold (both finish, nothing new starts) and two Blocked items (one waits, the other goes back to Open, both land once the folder is clean) all behave as designed; `real_sessions_items_at_once`, run by hand. d21ac77
 - **R9** `bug` Wait for a backlog change when idle: with a free place and nothing to pick, the project loop sleeps until an item ends, backlog.md changes or items at once is raised, instead of asking git every 2 seconds. d11b03d
 - **D18** `chore` Swap Glaze stand-ins for 0.6.0: status hues, quiet fields, status Badge pills, the toast offset and `useGroupRef` come from Glaze; light Done and Needs input keep darker values for contrast. 0dbccf0
 - **V1** `feat` Show version and build in the app: Settings shows "Baton 0.1 (build N)", with N counted from main at build time. 4de6a23
