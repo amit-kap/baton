@@ -5,6 +5,7 @@ Finished work, newest first, one line each: the title and the commit. Baton and 
 Earlier entries were filled in from git history on 2026-12-03.
 
 ## Unreleased
+- **D18** `chore` Swap Glaze stand-ins for 0.6.0: status hues, quiet fields, status Badge pills, the toast offset and `useGroupRef` come from Glaze; light Done and Needs input keep darker values for contrast. 0dbccf0
 - **V1** `feat` Show version and build in the app: Settings shows "Baton 0.1 (build N)", with N counted from main at build time. 4de6a23
 
 ## 2026-12-06

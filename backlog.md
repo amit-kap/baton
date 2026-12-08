@@ -8,9 +8,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ## Open items
 
 ### Design pass
-- [ ] **D18** `chore` Swap Glaze stand-ins for 0.6.0
-  Glaze 0.6.0 ships what Baton asked for: T7 status and feedback colour tokens, F9 paused and waiting StatusDot states, F11 quiet small Badge, F12 `useGroupRef` export from resizable, F13 toast viewport bottom offset, F14 visible ghost button hover, F15 quiet Select and Input. Bump `@amit-kap/glaze` to `^0.6.0`, replace each local copy with the Glaze version, and delete the copies. Done when no stand-in for these remains and the app looks the same.
-
 ### Runner
 - [ ] **R8** `chore` Test items at once with real sessions
   Items at once is tested with fake agents only. Run it once with real Claude sessions: two items in flight, then Stop now, a usage hold, and two Blocked items. Done when each case behaves as `docs/runner-design.md` says, or the gaps are in the Inbox.
