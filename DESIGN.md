@@ -48,18 +48,20 @@ Baton is a dense, quiet work surface. The board must show hierarchy and order at
 
 The base UI is neutral Glaze Nova at compact density. Colour, motion and emphasis are spent only on what the board is doing.
 
-Baton's own tokens sit on top of Glaze in `src/styles.css`. Never edit Glaze from this repo. If a token or component is missing, build it locally and request it in Glaze's backlog Inbox as a `(from Baton)` line.
+Status hues are Glaze's (0.6.0); `src/styles.css` maps the board states onto them and holds Baton's few overrides. Never edit Glaze from this repo. If a token or component is missing, build it locally and request it in Glaze's backlog Inbox as a `(from Baton)` line.
 
 ## Colors
 
 Neutral everywhere except board state. Hue means state, and each state has exactly one hue:
 
-- Inbox: slate (`status-inbox`)
-- Open: blue (`status-open`)
-- In progress: violet (`status-wip`)
+- Inbox: slate (Glaze `status-neutral`)
+- Open: blue (`status-info`)
+- In progress: violet (`status-progress`)
 - Done: green (`status-done`)
-- Needs input: amber (`status-needs`)
+- Needs input: amber (`status-attention`)
 - Error: the destructive red (`status-error`)
+
+Baton keeps its own board names in `data-status` (`inbox`, `open`, `wip`, `done`, `needs`, `error`); `src/styles.css` maps each onto its Glaze state. In light mode Glaze's done and attention hues fall under 4.5:1 on their pill, so Baton overrides those two with the darker values in the frontmatter (requested in Glaze's Inbox).
 
 Apply a hue by setting `data-status` on a container, then use `text-status`, `bg-status/15` or the `status-surface` utility inside it. Never hard-code a hue in a component.
 
@@ -143,7 +145,7 @@ One radius input, `rounded.base`, drives everything. Columns use the larger step
 
 Always use Glaze components for controls, dialogs, menus, tooltips, toasts, selects and segmented controls. Buttons are used as they are: no class changes a button's size, fill or hover, only its text colour or its place in a layout.
 
-Three places restyle a Glaze component by class because Glaze has no variant for it yet: the quiet selects and the ID field in the item dialog (no border until hovered), and the usage bar (neutral fill, a tick at the hold level). Each is a request in Glaze's Inbox; swap it for the Glaze variant when one exists, and add no new restyle without filing one.
+The quiet selects and the ID field in the item dialog use Glaze's `quiet` variant (no border until hovered). Status pills (column counts, the dialog's status) are Glaze's `status` Badge. One place still restyles a Glaze component by class because Glaze has no variant for it yet: the usage bar (neutral fill, a tick at the hold level), requested as N6. Add no new restyle without filing a request in Glaze's Inbox.
 
 Buttons in a bar (top bar, sidebar toolbar, column header, status bar, dialog header) use Glaze's default size, 28 px at compact density, so the hover fill has room around the icon. The small sizes (`sm`, `icon-sm`, `icon-xs`) are only for buttons inside dense content: a card, a list row, a field. Prefer `ghost` for quiet toolbar icons and `outline` for secondary actions; the filled primary button is for the one main action in a view, such as Start.
 

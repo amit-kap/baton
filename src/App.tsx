@@ -112,7 +112,7 @@ export default function App() {
   const hasSidebar = list.length > 0;
 
   return (
-    <Toaster>
+    <Toaster bottomOffset="2rem">
       <div className="flex h-full flex-col bg-background text-foreground">
         <SidebarProvider className="min-h-0 flex-1">
           <ResizablePanelGroup orientation="horizontal" defaultLayout={initialLayout} onLayoutChanged={(l) => localStorage.setItem(LAYOUT_KEY, JSON.stringify(l))}>

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowUpToLine,
@@ -28,7 +28,8 @@ import {
 } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Kbd } from "@amit-kap/glaze/components/kbd";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@amit-kap/glaze/components/resizable";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup, useGroupRef } from "@amit-kap/glaze/components/resizable";
+import { Badge } from "@amit-kap/glaze/components/badge";
 import { Spinner } from "@amit-kap/glaze/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
 import { toast } from "@amit-kap/glaze/components/toast";
@@ -135,7 +136,6 @@ const ORDER: HeaderId[] = ["inbox", "open", "wip", "done", "needs"];
 const EQUAL = Object.fromEntries(ORDER.map((id) => [id, 100 / ORDER.length]));
 const WIDTHS_KEY = "baton.columns";
 
-type GroupRef = Extract<ComponentProps<typeof ResizablePanelGroup>["groupRef"], { current: unknown }>;
 
 /** The column widths Amit last dragged to, if any. */
 function savedWidths(): Record<string, number> | undefined {
@@ -160,7 +160,7 @@ function ColumnHeader({ id, title, count, live, children }: { id: HeaderId; titl
     <div className="flex h-10 shrink-0 items-center gap-2 pr-2 pl-3">
       {live ? <LiveGlyph className="mx-0.5 text-status" /> : <Icon size={16} aria-hidden className="shrink-0 text-status" />}
       <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
-      <span className="rounded-full bg-status/15 px-2 text-xs/5 font-medium text-status tabular-nums">{count}</span>
+      <Badge variant="status" className="rounded-full tabular-nums">{count}</Badge>
       {children && <span className="ml-auto flex shrink-0 items-center">{children}</span>}
     </div>
   );
@@ -181,7 +181,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
   const done = useMemo(() => (changelog ? parseChangelog(changelog, Infinity) : []), [changelog]);
   const finished = useMemo(() => (changelog ? doneStats(changelog) : { total: 0, today: 0, week: 0 }), [changelog]);
-  const groupRef: GroupRef = useRef(null);
+  const groupRef = useGroupRef();
   const [initialWidths] = useState(savedWidths);
   const [widths, setWidths] = useState(initialWidths);
   const equalWidths = () => groupRef.current?.setLayout(EQUAL);

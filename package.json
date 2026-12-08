@@ -10,7 +10,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@amit-kap/glaze": "^0.5.0",
+    "@amit-kap/glaze": "^0.6.0",
     "@tauri-apps/api": "^2.13.0",
     "lucide-react": "^1.87.0",
     "react": "^19.3.1",

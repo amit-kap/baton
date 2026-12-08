@@ -1,3 +1,4 @@
+import { Badge } from "@amit-kap/glaze/components/badge";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, Send, Sparkles, Trash2, X, type LucideIcon } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
@@ -192,10 +193,10 @@ function Shell({
     <DialogContent showCloseButton={false} initialFocus={initialFocus} onKeyDown={onKeyDown} className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
       <div className="flex h-12 shrink-0 items-center gap-2 pr-3 pl-5">
         <DialogTitle className="sr-only">{title}</DialogTitle>
-        <span data-status={status} className="inline-flex h-6 items-center gap-1 rounded-full bg-status/15 px-2 text-xs font-medium text-status">
-          <Icon size={12} aria-hidden />
+        <Badge data-status={status} variant="status" className="rounded-full">
+          <Icon aria-hidden />
           {columnName}
-        </span>
+        </Badge>
         {lead}
         <div className="ml-auto flex min-w-0 items-center gap-2">
           {meta}
@@ -784,11 +785,12 @@ function ProposalBody({
             <Input
               ref={idRef}
               size="sm"
+              variant="quiet"
               aria-label="ID"
               aria-invalid={error?.field === "id" ? true : undefined}
               aria-describedby={error?.field === "id" ? "proposal-id-error" : undefined}
               value={id}
-              className="w-20 border-transparent bg-muted font-mono shadow-none"
+              className="w-20 font-mono"
               onChange={(e) => {
                 setId(e.target.value);
                 setTouched(true);

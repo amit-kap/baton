@@ -39,56 +39,28 @@ textarea {
   transition: none;
 }
 
-/* Toasts sit above the status bar (2rem tall), not on it. */
-[data-slot="toast-viewport"] {
-  --safe-bottom: 2rem;
-}
-
 /*
- * Board status hues. Nova is neutral, so the five board states get their own
- * colours here; requested as Glaze tokens in its Inbox. Each passes 4.5:1 as
- * text on the page background in its mode.
+ * Board states on Glaze's status hues. Board columns keep their own names in
+ * data-status; each maps onto one Glaze state. Glaze's success and warning
+ * fall under 4.5:1 as text on their 15% pill in light mode, so light done and
+ * needs keep darker values (requested in Glaze's Inbox).
  */
 :root {
-  --status-inbox: oklch(0.5 0.03 262);
-  --status-open: oklch(0.5 0.17 256);
-  --status-wip: oklch(0.5 0.21 296);
   --status-done: oklch(0.48 0.12 156);
-  --status-needs: oklch(0.5 0.12 62);
-  --status-error: var(--destructive);
-  --status-tint: 5%;
-  --status: var(--status-inbox);
+  --status-attention: oklch(0.5 0.12 62);
 }
 
 .dark {
-  --status-inbox: oklch(0.76 0.03 262);
-  --status-open: oklch(0.76 0.12 256);
-  --status-wip: oklch(0.78 0.13 296);
-  --status-done: oklch(0.8 0.15 156);
-  --status-needs: oklch(0.83 0.14 82);
-  --status-tint: 4%;
+  --status-done: var(--success);
+  --status-attention: var(--warning);
 }
 
-[data-status="inbox"] { --status: var(--status-inbox); }
-[data-status="open"] { --status: var(--status-open); }
-[data-status="wip"] { --status: var(--status-wip); }
+[data-status="inbox"] { --status: var(--status-neutral); }
+[data-status="open"] { --status: var(--status-info); }
+[data-status="wip"] { --status: var(--status-progress); }
 [data-status="done"] { --status: var(--status-done); }
-[data-status="needs"] { --status: var(--status-needs); }
+[data-status="needs"] { --status: var(--status-attention); }
 [data-status="error"] { --status: var(--status-error); }
-
-@theme inline {
-  --color-status: var(--status);
-  --color-status-inbox: var(--status-inbox);
-  --color-status-open: var(--status-open);
-  --color-status-wip: var(--status-wip);
-  --color-status-done: var(--status-done);
-  --color-status-needs: var(--status-needs);
-}
-
-/* A surface washed with its status hue: a board column, a counter tile. */
-@utility status-surface {
-  background-color: color-mix(in oklab, var(--status) var(--status-tint), var(--background));
-}
 
 /* ----- work in progress ----- */
 

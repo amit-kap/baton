@@ -5,7 +5,7 @@ import { EFFORTS, MODELS, type Effort, type Model } from "../lib/backlog";
 export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const QUIET =
-  "[&_select]:field-sizing-content [&_select]:border-transparent [&_select]:bg-transparent [&_select]:ps-2 [&_select]:pe-6 [&_select]:shadow-none [&_select]:hover:bg-muted [&_select]:dark:bg-transparent [&_select]:dark:hover:bg-muted [&_svg]:inset-e-1 [&_svg]:size-3";
+  "[&_select]:field-sizing-content [&_select]:ps-2 [&_select]:pe-6 [&_svg]:inset-e-1 [&_svg]:size-3";
 
 /**
  * A choice in a toolbar: the button shows the value, and the menu names the choice above its options,
@@ -75,6 +75,7 @@ export function OptionSelect({
   return (
     <NativeSelect
       size="sm"
+      variant={quiet ? "quiet" : undefined}
       id={id}
       aria-label={labelledBy ? undefined : label}
       aria-labelledby={labelledBy}
