@@ -12,6 +12,6 @@ Key: **B** board, **R** runner (from `docs/runner-design.md` section 8), **U** u
 ## Needs input
 
 ## Parked
-- Replace `map.html`: ideas, research and develop in one app. After usage and several projects work.
-
 ## Milestones
+
+- Replace `map.html`: ideas, research and develop in one app. After usage and several projects work.
