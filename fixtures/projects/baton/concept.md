@@ -1,6 +1,6 @@
 ---
 name: Baton (fixture)
-status: develop
+version: 0.1
 ---
 
 # Baton fixture

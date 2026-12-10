@@ -6,9 +6,6 @@
 
 ### M1 v1
 Goal: I can see each project in `Develop/` as a board, press Start, and agents build its open items as `../AGENTS.md` says, while my Claude usage limits stay visible.
-- **T5** `feat` Find projects in Develop
-  Baton looks for top-level folders of `~/Personal/Projects` whose `concept.md` says `status: develop`, so it finds none now. Every folder in `Develop/` with the six files is a project; name, version and repo come from the new header.
-  Done when: Baton lists every project in `Develop/`, with its version and build ("Duet 1.0 (build 148)").
 - **T6** `feat` Parse and write the new backlog
   Read and write the three sections, `- **T12**` items with their body and `Done when:`, `### M<n>` headings with `Goal:`, and the changelog's `## Unreleased` and version headings with `dropped` lines. New IDs are `T` plus one more than the highest in both files.
   Done when: every project's backlog shows without loss, and a backlog Baton writes passes `node ../check.mjs`.

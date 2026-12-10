@@ -19,7 +19,7 @@ const scene = new URLSearchParams(location.search).get("scene") ?? "";
 
 // ---------- projects ----------
 
-const ROOT = "/mock/Projects";
+const ROOT = "/mock/Projects/Develop";
 
 const DUET_BACKLOG = `# Duet: backlog
 
@@ -105,10 +105,9 @@ const project = (folder: string, name: string, extra: Partial<Project> = {}): Pr
   name,
   folder,
   path: `${ROOT}/${folder}`,
-  version: "1.3 (build 412)",
-  next: null,
-  open: null,
-  updated: "2026-12-04",
+  version: "1.3",
+  repo: `https://github.com/mock/${folder}`,
+  build: 412,
   pushed: now() - 3600,
   branch: boards[`${ROOT}/${folder}`]?.branch ?? null,
   backlogChanged: now() - 60 * 7,
@@ -118,9 +117,9 @@ const project = (folder: string, name: string, extra: Partial<Project> = {}): Pr
 
 let projects: Project[] = [
   project("duet", "Duet"),
-  project("baton", "Baton", { version: "build 12", backlogChanged: now() - 86400 * 2 }),
-  project("glaze", "Glaze", { version: "0.5 (build 96)", backlogChanged: now() - 86400 * 9 }),
-  project("monocle", "Monocle", { version: "1.0 (build 57)", backlogChanged: now() - 3600 * 5 }),
+  project("baton", "Baton", { version: "0.1", build: 12, backlogChanged: now() - 86400 * 2 }),
+  project("glaze", "Glaze", { version: "0.5", build: 96, backlogChanged: now() - 86400 * 9 }),
+  project("monocle", "Monocle", { version: "1.0", build: 57, backlogChanged: now() - 3600 * 5 }),
   project("personal-website", "Personal website with a long name that will not fit", { version: null, backlogChanged: now() - 86400 * 40 }),
   project("doctors-template-website", "אתר תבנית לרופאים", { version: null, backlogChanged: null }),
 ];

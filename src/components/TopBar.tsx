@@ -42,9 +42,9 @@ export function TopBar({ project, branch, build, state, setting, onSetting, acti
           {project.name}
         </h1>
       )}
-      {project && (project.version || build !== null) && (
+      {project && (project.version || (build ?? project.build) !== null) && (
         <span title="Version" className="pointer-events-none shrink-0 rounded-sm bg-muted px-2 font-mono text-xs/5 text-muted-foreground @max-2xl:hidden">
-          {[project.version?.replace(/\s*\(build \d+\)$/, "").replace(/^build \d+$/, ""), build !== null ? `(build ${build})` : ""].filter(Boolean).join(" ")}
+          {[project.version, (build ?? project.build) !== null ? `(build ${build ?? project.build})` : ""].filter(Boolean).join(" ")}
         </span>
       )}
       {branch && (

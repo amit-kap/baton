@@ -21,7 +21,7 @@ Needs Node 24 and Rust (stable). Install once with `npm install`.
 2. **Tests:** `npm test` (backlog parser, on copies in `fixtures/`) and `cargo test` in `src-tauri/` (project list, atomic write).
 3. **Build:** `bash scripts/build.sh` (`npx tauri build --bundles app` with the build number, the commit count, set as the app's `CFBundleVersion`). The app lands in `src-tauri/target/release/bundle/macos/Baton.app`; drag it to Applications.
 4. **Runner data:** `~/Library/Application Support/Baton` (config, usage, state per project, run logs). Set `BATON_HOME` to use another.
-5. **Projects folder:** `~/Personal/Projects` by default. Set `BATON_PROJECTS_ROOT` to use another, for example the fixtures:
+5. **Projects folder:** `~/Personal/Projects/Develop` by default. Set `BATON_PROJECTS_ROOT` to use another, for example the fixtures:
 
 ```bash
 cp -R fixtures/projects /tmp/baton-projects && BATON_PROJECTS_ROOT=/tmp/baton-projects npx tauri dev

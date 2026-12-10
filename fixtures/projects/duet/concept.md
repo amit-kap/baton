@@ -1,6 +1,6 @@
 ---
 name: Duet (fixture)
-status: develop
+version: 0.1
 ---
 
 # Duet fixture

@@ -10,16 +10,17 @@ export interface Project {
   folder: string;
   path: string;
   version: string | null;
-  next: string | null;
-  open: string | null;
-  updated: string | null;
+  /** The GitHub repo from the concept.md header. */
+  repo: string | null;
+  /** Commits on main, read live; null when not a git folder. */
+  build: number | null;
   /** When `origin/main` last moved (a push), unix seconds. */
   pushed: number | null;
   /** The checked-out branch; null when detached or not a git folder. */
   branch: string | null;
   /** When backlog.md last changed on disk, unix seconds; null without a backlog.md. */
   backlogChanged: number | null;
-  /** Added by hand, not found as a develop project under the Projects folder. */
+  /** Added by hand, not found as a project under the Develop folder. */
   added: boolean;
 }
 

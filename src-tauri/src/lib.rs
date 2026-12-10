@@ -32,9 +32,10 @@ pub struct Project {
     pub folder: String,
     pub path: String,
     pub version: Option<String>,
-    pub next: Option<String>,
-    pub open: Option<String>,
-    pub updated: Option<String>,
+    /// The GitHub repo from the concept.md header.
+    pub repo: Option<String>,
+    /// Commits on `main`, read live; None when not a git folder.
+    pub build: Option<u64>,
     /// When `origin/main` last moved here (a push, or a fetch of one), unix seconds.
     pub pushed: Option<i64>,
     /// The checked-out branch; None when detached or not a git folder.
@@ -175,9 +176,8 @@ pub fn find_projects_with_list(root: &Path, home: &Path) -> Result<Vec<Project>,
             folder,
             path: a.clone(),
             version: field("version"),
-            next: field("next"),
-            open: field("open"),
-            updated: field("updated"),
+            repo: field("repo"),
+            build: build_count(dir),
             pushed: last_pushed(dir),
             branch: current_branch(dir),
             backlog_changed: backlog_mtime(dir),
@@ -229,7 +229,7 @@ pub fn build_count(dir: &Path) -> Option<u64> {
 #[derive(Default)]
 struct WatchState(Mutex<Option<RecommendedWatcher>>);
 
-/// `BATON_PROJECTS_ROOT` if set (tests and fixtures), else ~/Personal/Projects.
+/// `BATON_PROJECTS_ROOT` if set (tests and fixtures), else ~/Personal/Projects/Develop.
 #[tauri::command]
 fn projects_root() -> String {
     if let Ok(root) = std::env::var("BATON_PROJECTS_ROOT") {
@@ -238,7 +238,7 @@ fn projects_root() -> String {
         }
     }
     let home = std::env::var("HOME").unwrap_or_default();
-    format!("{home}/Personal/Projects")
+    format!("{home}/Personal/Projects/Develop")
 }
 
 /// The value of `key:` in the YAML header of a concept.md, if any.
@@ -262,20 +262,24 @@ pub fn header_field(text: &str, key: &str) -> Option<String> {
     None
 }
 
-/// Top-level folders of `root` whose concept.md header says `status: develop`.
+/// The six files every project in Develop holds.
+const PROJECT_FILES: [&str; 6] = ["concept.md", "backlog.md", "changelog.md", "AGENTS.md", "CLAUDE.md", "README.md"];
+
+/// Direct subfolders of `root` that hold all six project files.
+/// Names starting with `_` or `.` are never projects.
 pub fn find_projects(root: &Path) -> Result<Vec<Project>, String> {
     let entries = fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let folder = entry.file_name().to_string_lossy().to_string();
-        if !path.is_dir() || folder.starts_with('_') || folder.starts_with('.') || folder == "ideas" {
+        if !path.is_dir() || folder.starts_with('_') || folder.starts_with('.') {
             continue;
         }
-        let Ok(concept) = fs::read_to_string(path.join("concept.md")) else { continue };
-        if header_field(&concept, "status").as_deref() != Some("develop") {
+        if !PROJECT_FILES.iter().all(|f| path.join(f).is_file()) {
             continue;
         }
+        let concept = fs::read_to_string(path.join("concept.md")).unwrap_or_default();
         let name = header_field(&concept, "name").filter(|n| !n.is_empty()).unwrap_or(folder.clone());
         let field = |k: &str| header_field(&concept, k).filter(|v| !v.is_empty());
         out.push(Project {
@@ -283,9 +287,8 @@ pub fn find_projects(root: &Path) -> Result<Vec<Project>, String> {
             folder,
             path: path.to_string_lossy().to_string(),
             version: field("version"),
-            next: field("next"),
-            open: field("open"),
-            updated: field("updated"),
+            repo: field("repo"),
+            build: build_count(&path),
             pushed: last_pushed(&path),
             branch: current_branch(&path),
             backlog_changed: backlog_mtime(&path),
@@ -661,31 +664,71 @@ mod tests {
 
     #[test]
     fn reads_header_fields() {
-        let text = "---\nname: Duet\nstatus: develop\n---\n# Duet\nstatus: idea\n";
-        assert_eq!(header_field(text, "status").as_deref(), Some("develop"));
+        let text = "---\nname: Duet\nversion: 1.0\nrepo: https://github.com/o/duet\n---\n# Duet\nversion: 9\n";
+        assert_eq!(header_field(text, "version").as_deref(), Some("1.0"));
         assert_eq!(header_field(text, "name").as_deref(), Some("Duet"));
-        assert_eq!(header_field("# no header\nstatus: develop", "status"), None);
-        let quoted = "---\nnext: \"Amit: review it\"\nversion:\n---\n";
-        assert_eq!(header_field(quoted, "next").as_deref(), Some("Amit: review it"));
+        assert_eq!(header_field(text, "repo").as_deref(), Some("https://github.com/o/duet"));
+        assert_eq!(header_field("# no header\nversion: 1.0", "version"), None);
+        let quoted = "---\nname: \"Amit: review it\"\nversion:\n---\n";
+        assert_eq!(header_field(quoted, "name").as_deref(), Some("Amit: review it"));
         assert_eq!(header_field(quoted, "version").as_deref(), Some(""));
     }
 
+    fn mk_six(d: &Path, concept: &str) {
+        fs::create_dir_all(d).unwrap();
+        for f in PROJECT_FILES {
+            fs::write(d.join(f), if f == "concept.md" { concept } else { "x\n" }).unwrap();
+        }
+    }
+
     #[test]
-    fn finds_only_develop_projects() {
+    fn finds_folders_with_all_six_files() {
         let root = tempfile::tempdir().unwrap();
-        let mk = |folder: &str, status: &str| {
-            let d = root.path().join(folder);
-            fs::create_dir_all(&d).unwrap();
-            fs::write(d.join("concept.md"), format!("---\nname: {folder}\nstatus: {status}\nversion:\nopen: 3\n---\n")).unwrap();
-        };
-        mk("alpha", "develop");
-        mk("beta", "research");
-        mk("_old", "develop");
+        mk_six(&root.path().join("alpha"), "---\nname: Alpha\nversion: 1.0\nrepo: https://github.com/o/alpha\n---\n");
+        mk_six(&root.path().join("_old"), "---\nname: Old\n---\n");
+        mk_six(&root.path().join(".hidden"), "---\nname: Hidden\n---\n");
+        // Five of six files: not a project.
+        let partial = root.path().join("partial");
+        mk_six(&partial, "---\nname: Partial\n---\n");
+        fs::remove_file(partial.join("README.md")).unwrap();
+        // A plain file and a folder with only a concept.md.
+        fs::write(root.path().join("check.mjs"), "x").unwrap();
+        fs::create_dir_all(root.path().join("lone")).unwrap();
+        fs::write(root.path().join("lone/concept.md"), "---\nname: Lone\n---\n").unwrap();
         let found = find_projects(root.path()).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].folder, "alpha");
-        assert_eq!(found[0].open.as_deref(), Some("3"));
-        assert_eq!(found[0].version, None);
+        assert_eq!(found[0].name, "Alpha");
+        assert_eq!(found[0].version.as_deref(), Some("1.0"));
+        assert_eq!(found[0].repo.as_deref(), Some("https://github.com/o/alpha"));
+        assert_eq!(found[0].build, None); // not a git folder
+    }
+
+    #[test]
+    fn build_is_the_commit_count_on_main() {
+        let root = tempfile::tempdir().unwrap();
+        let d = root.path().join("alpha");
+        mk_six(&d, "---\nname: Alpha\nversion: 1.0\n---\n");
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&d)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "one"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "three"]);
+        assert_eq!(build_count(&d), Some(3));
+        assert_eq!(find_projects(root.path()).unwrap()[0].build, Some(3));
+        git(&["checkout", "-q", "-b", "feature"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "four"]);
+        assert_eq!(build_count(&d), Some(3)); // counts main, not the checked-out branch
     }
 
     #[test]
@@ -712,17 +755,18 @@ mod tests {
     fn project_gets_branch_and_backlog_time() {
         let root = tempfile::tempdir().unwrap();
         let d = root.path().join("alpha");
-        mk_project(&d, Some("---\nname: alpha\nstatus: develop\n---\n"));
+        mk_six(&d, "---\nname: alpha\n---\n");
         let p = &find_projects(root.path()).unwrap()[0];
         assert_eq!(p.branch, None); // not a git folder
         assert!(p.backlog_changed.unwrap() > 1_600_000_000);
         assert!(!p.added);
         assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q", "-b", "trunk"]).status().unwrap().success());
         assert_eq!(current_branch(&d).as_deref(), Some("trunk"));
-        fs::remove_file(d.join("backlog.md")).unwrap();
-        assert_eq!(backlog_mtime(&d), None);
         let json = serde_json::to_value(&find_projects(root.path()).unwrap()[0]).unwrap();
         assert!(json.get("backlogChanged").is_some() && json.get("branch").is_some() && json["added"] == false);
+        assert!(json.get("repo").is_some() && json.get("build").is_some());
+        fs::remove_file(d.join("backlog.md")).unwrap();
+        assert_eq!(backlog_mtime(&d), None);
     }
 
     #[test]
@@ -745,7 +789,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let root = tmp.path().join("root");
-        mk_project(&root.join("alpha"), Some("---\nname: Alpha\nstatus: develop\n---\n"));
+        mk_six(&root.join("alpha"), "---\nname: Alpha\n---\n");
         let outside = tmp.path().join("outside").join("Zed");
         mk_project(&outside, None);
         let outside_s = outside.to_string_lossy().to_string();
