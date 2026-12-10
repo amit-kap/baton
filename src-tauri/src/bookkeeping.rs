@@ -805,6 +805,45 @@ pub fn next_minor(version: &str) -> Option<String> {
     Some(format!("{}.{}", major, minor + 1))
 }
 
+/// The version a finished milestone gives: `M1` is 1.0 (from any 0.x), a later
+/// milestone is 0.1 more on the minor ("1.9" is "1.10"). Never 2.0 by itself.
+pub fn version_after(milestone: &str, current: &str) -> Option<String> {
+    if milestone == "M1" {
+        return Some("1.0".to_string());
+    }
+    next_minor(current)
+}
+
+/// The milestones of Open items that hold no item, in file order.
+pub fn empty_milestones(src: &str) -> Vec<String> {
+    let d = Doc::new(src);
+    let live = d.live_items();
+    milestones(&d)
+        .into_iter()
+        .filter(|m| !live.iter().any(|(_, e)| e.parsed.id.is_some() && milestone_of(&d, e.line).as_deref() == Some(m.id.as_str())))
+        .map(|m| m.id)
+        .collect()
+}
+
+/// Close every milestone that has no item left: its heading and goal leave
+/// `backlog.md`, the version in `concept.md` goes up and `## Unreleased` of
+/// `changelog.md` is released. Returns the new `(backlog, changelog, concept)`,
+/// or `None` when no milestone is empty or the version cannot be read.
+pub fn close_empty_milestones(backlog: &str, changelog: &str, concept: &str, date: &str) -> Option<(String, String, String)> {
+    let empty = empty_milestones(backlog);
+    if empty.is_empty() {
+        return None;
+    }
+    let (mut backlog, mut changelog, mut concept) = (backlog.to_string(), changelog.to_string(), concept.to_string());
+    for m in empty {
+        let version = version_after(&m, &header_field(&concept, "version")?)?;
+        backlog = remove_milestone(&backlog, &m);
+        changelog = release_changelog(&changelog, &version, date);
+        concept = set_header_field(&concept, "version", &version);
+    }
+    Some((backlog, changelog, concept))
+}
+
 /// Close the changelog's `## Unreleased` as `## <version> (<date>)` and put a
 /// new, empty `## Unreleased` above it. No `## Unreleased` heading: unchanged.
 pub fn release_changelog(src: &str, version: &str, date: &str) -> String {
@@ -1379,6 +1418,28 @@ mod tests {
         assert_eq!(next_minor("1.9").as_deref(), Some("1.10"));
         assert_eq!(next_minor("1"), None);
         assert_eq!(next_minor(""), None);
+    }
+
+    #[test]
+    fn version_after_a_milestone() {
+        assert_eq!(version_after("M1", "0.1").as_deref(), Some("1.0"));
+        assert_eq!(version_after("M1", "0.4").as_deref(), Some("1.0"));
+        assert_eq!(version_after("M2", "1.0").as_deref(), Some("1.1"));
+        assert_eq!(version_after("M3", "1.9").as_deref(), Some("1.10"));
+        assert_eq!(version_after("M4", "1.10").as_deref(), Some("1.11"));
+        assert_eq!(version_after("M2", "1.99").as_deref(), Some("1.100"));
+        assert_eq!(version_after("M2", "x"), None);
+    }
+
+    #[test]
+    fn empty_milestones_are_closed() {
+        let src = "# Backlog\n\n## Open items\n- **T9** `bug` above\n  x\n  Done when: y.\n\n### M1 v1\nGoal: one.\n\n### M2 Next\nGoal: two.\n- **T3** `bug` c\n  x\n  Done when: y.\n\n## Parked\n";
+        assert_eq!(empty_milestones(src), vec!["M1".to_string()]);
+        let (b, c, k) = close_empty_milestones(src, "# Changelog\n\n## Unreleased\n\n- **T1** a\n", "---\nname: X\nversion: 0.1\n---\n", "2026-12-10").unwrap();
+        assert!(!b.contains("M1 v1") && b.contains("### M2 Next") && b.contains("T9"));
+        assert!(c.contains("## Unreleased\n\n## 1.0 (2026-12-10)"));
+        assert!(k.contains("version: 1.0"));
+        assert!(close_empty_milestones(&b, &c, &k, "d").is_none());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
 name: Baton
-version: 0.1
+version: 1.0
 repo: https://github.com/amit-kap/baton
 ---
 

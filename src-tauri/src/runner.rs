@@ -226,7 +226,7 @@ pub(crate) fn tail(path: &Path, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
-fn today() -> String {
+pub(crate) fn today() -> String {
     Command::new("date")
         .arg("+%Y-%m-%d")
         .output()
@@ -885,8 +885,8 @@ fn to_needs_input(project: &Path, p: &Paths, id: &str, question: &str) -> Result
         Err(e) => format!(" (The branch {} was not pushed: {})", p.branch, e.lines().last().unwrap_or("")),
     };
     let note = format!("Question: {q}{branch_note}");
-    backlog_action(project, |backlog, _| {
-        Ok(FileEdit { backlog: bookkeeping::add_note(backlog, id, &note)?, changelog: None, message: format!("Backlog: question on {id}") })
+    backlog_action(project, |backlog, _, _| {
+        Ok(FileEdit { backlog: bookkeeping::add_note(backlog, id, &note)?, changelog: None, concept: None, message: format!("Backlog: question on {id}") })
     })?;
     Ok(Outcome::NeedsInput { question: q })
 }
@@ -950,6 +950,8 @@ fn tag_release(project: &Path, version: &str, commit: &str) {
 pub struct FileEdit {
     pub backlog: String,
     pub changelog: Option<String>,
+    /// The new `concept.md`, when the action raises the version.
+    pub concept: Option<String>,
     pub message: String,
 }
 
@@ -968,7 +970,7 @@ pub struct Landed {
 /// The project's check runs as the pre-commit hook; when it refuses, nothing is
 /// committed and the folder is untouched. A failed push keeps the commit.
 /// `edit` gets `backlog.md` and `changelog.md` as they are on `main`.
-pub fn backlog_action(project: &Path, edit: impl Fn(&str, &str) -> Result<FileEdit, String>) -> Result<Landed, String> {
+pub fn backlog_action(project: &Path, edit: impl Fn(&str, &str, &str) -> Result<FileEdit, String>) -> Result<Landed, String> {
     let _ = sync_from_origin(project);
     // The folder's own uncommitted edits would be swept into the commit or block the fast-forward.
     if git(project, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default() == "refs/heads/main"
@@ -1018,7 +1020,7 @@ fn check_hook_dir(project: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 /// The edit as one commit on `main`, with the hook, then published. Caller holds the repo lock.
-fn commit_files_in_ops(project: &Path, edit: &impl Fn(&str, &str) -> Result<FileEdit, String>) -> Result<String, String> {
+fn commit_files_in_ops(project: &Path, edit: &impl Fn(&str, &str, &str) -> Result<FileEdit, String>) -> Result<String, String> {
     let ops = ops_worktree(project)?;
     let hooks = check_hook_dir(project)?;
     for _ in 0..3 {
@@ -1027,12 +1029,17 @@ fn commit_files_in_ops(project: &Path, edit: &impl Fn(&str, &str) -> Result<File
         git(&ops, &["reset", "--quiet", "--hard", &old])?;
         let read = |name: &str| fs::read_to_string(ops.join(name)).map_err(|e| format!("{name}: {e}"));
         let (backlog, changelog) = (read("backlog.md")?, read("changelog.md").unwrap_or_default());
-        let next = edit(&backlog, &changelog)?;
+        let concept = read("concept.md").unwrap_or_default();
+        let next = edit(&backlog, &changelog, &concept)?;
         let mut files = vec!["backlog.md"];
         fs::write(ops.join("backlog.md"), &next.backlog).map_err(|e| e.to_string())?;
         if let Some(c) = &next.changelog {
             fs::write(ops.join("changelog.md"), c).map_err(|e| e.to_string())?;
             files.push("changelog.md");
+        }
+        if let Some(c) = &next.concept {
+            fs::write(ops.join("concept.md"), c).map_err(|e| e.to_string())?;
+            files.push("concept.md");
         }
         let mut add = vec!["add", "--"];
         add.extend(files.iter().copied());
@@ -1411,7 +1418,7 @@ fn land_item(
         git(&p.worktree, &["reset", "--quiet", "--soft", "HEAD~1"])?;
         let backlog_path = p.worktree.join("backlog.md");
         let backlog = fs::read_to_string(&backlog_path).map_err(|e| e.to_string())?;
-        // The last item of a milestone closes it (T10 owns that: unchanged here).
+        // The last item of a milestone closes it: heading, version and changelog in this same commit.
         let milestone = bookkeeping::finished_milestone(&backlog, id);
         let backlog = bookkeeping::remove_item(&backlog, id)?;
         let backlog = match &milestone {
@@ -1421,7 +1428,7 @@ fn land_item(
         fs::write(&backlog_path, &backlog).map_err(|e| e.to_string())?;
         let concept_path = p.worktree.join("concept.md");
         let concept = fs::read_to_string(&concept_path).ok();
-        let release = milestone.as_ref().and_then(|_| bookkeeping::next_minor(&bookkeeping::header_field(concept.as_deref()?, "version")?));
+        let release = milestone.as_ref().and_then(|_| bookkeeping::version_after(milestone.as_deref()?, &bookkeeping::header_field(concept.as_deref()?, "version")?));
         let changelog_path = p.worktree.join("changelog.md");
         if let Ok(log) = fs::read_to_string(&changelog_path) {
             let mut log = bookkeeping::add_changelog_line(&log, &changelog_line(item, summary));

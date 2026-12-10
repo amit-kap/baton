@@ -684,3 +684,79 @@ fn nothing_in_the_runner_or_the_manager_skips_the_hooks() {
         assert!(hits.is_empty(), "{name} uses the flag that skips hooks: {hits:?}");
     }
 }
+
+// ---- T10: closing a finished milestone
+
+const ITEM_T1: &str = "- **T1** `feat` Write the hello file\n  Create hello.txt with the word hi.\n  Done when: hello.txt exists.\n";
+const ITEM_T2: &str = "- **T2** `bug` Fix the second thing\n  It is broken in a small way.\n  Done when: it works again.\n";
+
+/// Replace the three files of the fixture on main (check, commit, push).
+fn rewrite(f: &Fixture, backlog: &str, concept: &str) {
+    fs::write(f.project.join("backlog.md"), backlog).unwrap();
+    fs::write(f.project.join("concept.md"), concept).unwrap();
+    if f.project.parent().unwrap().join("check.mjs").is_file() {
+        sh(&f.project, "node ../check.mjs .");
+    }
+    sh(&f.project, "git add -A && git commit -qm 'fixture' && git push -q origin main");
+}
+
+fn milestone_backlog(open: &str) -> String {
+    format!("# Backlog\n\n## Inbox\n\n## Open items\n{open}\n## Parked\n")
+}
+
+/// Lands T1 and checks the one commit: work + backlog + concept + changelog, passing the real check.
+fn land_last_item(milestone_part: &str, version_before: &str, rest_of_backlog: &str, version_after: &str, heading_gone: &str) {
+    let f = fixture(Some("test -f hello.txt"), agent("echo hi > hello.txt", &verdict_line("done", "Added hello.txt.", "")));
+    let backlog = milestone_backlog(&format!("{milestone_part}{rest_of_backlog}"));
+    rewrite(&f, &backlog, &CONCEPT.replace("version: 1.0", &format!("version: {version_before}")));
+    let before = git(&f.project, &["rev-parse", "main"]).unwrap();
+    let out = run(&f, "T1").unwrap();
+    let Outcome::Done { pushed, push_error, .. } = out else { panic!("{out:?}") };
+    assert!(pushed, "{push_error:?}");
+    assert_eq!(git(&f.project, &["rev-list", "--count", &format!("{before}..main")]).unwrap(), "1", "one commit");
+    assert_eq!(git(&f.project, &["log", "-1", "--format=%B", "main"]).unwrap(), "T1 feat: Write the hello file");
+    assert_eq!(git(&f.project, &["diff", "--name-only", &before, "main"]).unwrap(), "backlog.md\nchangelog.md\nconcept.md\nhello.txt");
+    let b = main_file(&f, "backlog.md");
+    assert!(!b.contains(heading_gone) && !b.contains("Goal: first."), "{b}");
+    assert_eq!(b, milestone_backlog(rest_of_backlog));
+    assert_eq!(main_file(&f, "concept.md"), CONCEPT.replace("version: 1.0", &format!("version: {version_after}")));
+    let date = today();
+    assert_eq!(
+        main_file(&f, "changelog.md"),
+        format!("# Changelog\n\n## Unreleased\n\n## {version_after} ({date})\n- **T1** `feat` Write the hello file: Added hello.txt.\n- **T10** `feat` First thing: it was built.\n")
+    );
+    if f.project.parent().unwrap().join("check.mjs").is_file() {
+        sh(&f.project, "node ../check.mjs .");
+    }
+}
+
+#[test]
+fn landing_the_last_item_of_m1_closes_it_as_1_0() {
+    let m1 = format!("### M1 v1\nGoal: first.\n{ITEM_T1}");
+    let m2 = format!("### M2 Next\nGoal: second.\n{ITEM_T2}");
+    land_last_item(&m1, "0.1", &format!("\n{m2}"), "1.0", "### M1 v1");
+}
+
+#[test]
+fn landing_the_last_item_of_m2_closes_it_as_1_1() {
+    let m2 = format!("### M2 Next\nGoal: first.\n{ITEM_T1}");
+    let m3 = format!("### M3 Later\nGoal: third.\n{ITEM_T2}");
+    land_last_item(&m2, "1.0", &format!("\n{m3}"), "1.1", "### M2 Next");
+}
+
+#[test]
+fn landing_the_last_item_of_m2_after_1_9_makes_1_10() {
+    let m2 = format!("### M2 Next\nGoal: first.\n{ITEM_T1}");
+    land_last_item(&m2, "1.9", "", "1.10", "### M2 Next");
+}
+
+#[test]
+fn landing_an_item_with_siblings_leaves_the_milestone() {
+    let f = fixture(Some("test -f hello.txt"), agent("echo hi > hello.txt", &verdict_line("done", "Added hello.txt.", "")));
+    let backlog = milestone_backlog(&format!("### M1 v1\nGoal: first.\n{ITEM_T1}{ITEM_T2}"));
+    rewrite(&f, &backlog, &CONCEPT.replace("version: 1.0", "version: 0.1"));
+    run(&f, "T1").unwrap();
+    assert_eq!(main_file(&f, "backlog.md"), milestone_backlog(&format!("### M1 v1\nGoal: first.\n{ITEM_T2}")));
+    assert!(main_file(&f, "concept.md").contains("version: 0.1"));
+    assert!(!main_file(&f, "changelog.md").contains("(20"));
+}

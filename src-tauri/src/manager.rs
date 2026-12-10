@@ -1940,10 +1940,11 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let picks = m.picks.load(Ordering::SeqCst);
         std::thread::sleep(LOOK_AGAIN * 2);
         assert_eq!(m.picks.load(Ordering::SeqCst), picks, "no looking while an item runs");
-        runner::backlog_action(&project, |backlog, _| {
+        runner::backlog_action(&project, |backlog, _, _| {
             Ok(runner::FileEdit {
                 backlog: backlog.replace("## Parked", "- **T2** `feat` item T2\n\n## Parked"),
                 changelog: None,
+                concept: None,
                 message: "Backlog: open T2".into(),
             })
         })

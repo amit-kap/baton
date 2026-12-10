@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+
+## 1.0 (2026-12-10)
+- **T10** `feat` Close a finished milestone: landing or dropping the last item of a milestone removes its heading, raises the version (1.0 after M1, then 0.1 more) and dates the changelog in the same commit.
 - **T9** `feat` Runner follows the run procedure: one item at a time per project in file order with T1 first, one checked `T9 bug: Title` commit per item, `item/T9` branches and a `Backlog: question on T9` commit after three fix rounds, a refusal on uncommitted files, and a run report at the end.
 - **T8** `feat` Inbox actions as Backlog commits: add, open, open in a milestone, park, drop, answer and edit each make one checked `Backlog:` commit, pushed at once; drop writes its `dropped` line and the AI triage is gone.
 - **T7** `feat` Questions stay on the item: an answer in the app is written as `Answer:` under the last question, the item keeps its place and can run again, and the board shows these items as Needs you.

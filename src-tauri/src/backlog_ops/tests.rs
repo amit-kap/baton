@@ -154,11 +154,10 @@ fn park_moves_an_item_to_parked_with_its_lines() {
     // An item with a question keeps it.
     let out = act(&f, Action::Park { id: "T2".into() }, "Backlog: park T2", &["backlog.md"]);
     assert!(out.ends_with("  Question: blue or green?\n"));
-    // The last item of a milestone cannot leave it: the check refuses and nothing changes.
+    // The last item of a milestone may leave it: the milestone closes in the same commit (T10).
     if f.check.is_some() {
-        let err = run(&f.project, &Action::Park { id: "T4".into() }).unwrap_err();
-        assert!(err.contains("M2 has no items"), "{err}");
-        assert_eq!(sh(&f.project, "git log -1 --format=%s main"), "Backlog: park T2");
+        let out = act(&f, Action::Park { id: "T4".into() }, "Backlog: park T4", &["backlog.md", "changelog.md", "concept.md"]);
+        assert!(!out.contains("M2 Sharing"));
     }
 }
 
@@ -215,8 +214,8 @@ fn the_check_refuses_a_bad_commit_and_nothing_changes() {
     let err = run(&f.project, &add("Two words", "Why.", "it works")).unwrap_err();
     assert!(err.contains("3 to 8"), "{err}");
     // A hand-made edit that breaks the layout is refused the same way.
-    let err = runner::backlog_action(&f.project, |src, _| {
-        Ok(FileEdit { backlog: src.replace("## Parked", "## Elsewhere"), changelog: None, message: "Backlog: edit T6".into() })
+    let err = runner::backlog_action(&f.project, |src, _, _| {
+        Ok(FileEdit { backlog: src.replace("## Parked", "## Elsewhere"), changelog: None, concept: None, message: "Backlog: edit T6".into() })
     })
     .unwrap_err();
     assert!(err.contains("Parked"), "{err}");
@@ -242,4 +241,46 @@ fn a_folder_on_another_branch_still_gets_the_commit_on_main() {
     assert!(landed.pushed);
     assert_eq!(sh(&f.project, "git log -1 --format=%s main"), "Backlog: park T10");
     assert_eq!(sh(&f.origin, "git rev-parse main"), sh(&f.project, "git rev-parse main"));
+}
+
+// ---- T10: a board action that empties a milestone closes it in the same commit
+
+#[test]
+fn dropping_the_last_item_of_a_milestone_closes_it() {
+    let f = fixture();
+    let out = act(&f, Action::Drop { id: "T4".into(), reason: "Not wanted".into() }, "Backlog: drop T4", &["backlog.md", "changelog.md", "concept.md"]);
+    assert!(!out.contains("M2 Sharing") && !out.contains("users can share") && out.contains("### M3 Teams") && out.contains("### M1 v1"));
+    assert!(file(&f, "concept.md").contains("version: 0.2"), "a later milestone is 0.1 more");
+    let log = file(&f, "changelog.md");
+    assert!(log.starts_with("# Changelog\n\n## Unreleased\n\n## 0.2 ("), "{log}");
+    // The dropped line sits under the new version heading.
+    assert!(log.find("**T4** dropped").unwrap() > log.find("## 0.2 (").unwrap());
+}
+
+#[test]
+fn closing_m1_by_dropping_makes_1_0() {
+    let f = fixture();
+    act(&f, Action::Drop { id: "T2".into(), reason: "No".into() }, "Backlog: drop T2", &["backlog.md", "changelog.md"]);
+    let out = act(&f, Action::Drop { id: "T3".into(), reason: "No".into() }, "Backlog: drop T3", &["backlog.md", "changelog.md", "concept.md"]);
+    assert!(!out.contains("M1 v1") && out.contains("### M2 Sharing"));
+    assert!(file(&f, "concept.md").contains("version: 1.0"));
+    assert!(file(&f, "changelog.md").contains("## 1.0 ("));
+}
+
+#[test]
+fn an_item_moving_out_of_its_milestone_leaves_it_closed() {
+    let f = fixture();
+    // T4 is the only item of M2; parking it closes M2 as one commit.
+    let out = act(&f, Action::Park { id: "T4".into() }, "Backlog: park T4", &["backlog.md", "changelog.md", "concept.md"]);
+    assert!(!out.contains("M2 Sharing") && out.contains("**T4**"));
+    assert!(file(&f, "concept.md").contains("version: 0.2"));
+}
+
+#[test]
+fn a_milestone_with_items_left_is_not_closed() {
+    let f = fixture();
+    let out = act(&f, Action::Drop { id: "T3".into(), reason: "No".into() }, "Backlog: drop T3", &["backlog.md", "changelog.md"]);
+    assert!(out.contains("### M1 v1"));
+    assert_eq!(file(&f, "concept.md"), CONCEPT);
+    assert!(!file(&f, "changelog.md").contains("0.2 ("));
 }

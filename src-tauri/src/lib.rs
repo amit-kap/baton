@@ -390,9 +390,9 @@ pub fn write_if_unchanged(path: &Path, expected: &str, content: &str) -> Result<
 #[tauri::command]
 async fn write_backlog(dir: String, expected: String, content: String, message: String) -> Result<runner::Landed, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        runner::backlog_action(Path::new(&dir), |src, _| {
+        runner::backlog_action(Path::new(&dir), |src, _, _| {
             if src == expected {
-                Ok(runner::FileEdit { backlog: content.clone(), changelog: None, message: message.clone() })
+                Ok(runner::FileEdit { backlog: content.clone(), changelog: None, concept: None, message: message.clone() })
             } else {
                 Err("conflict: backlog.md changed on disk".into())
             }

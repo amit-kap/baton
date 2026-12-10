@@ -35,8 +35,25 @@ fn dropped_line(id: &str, reason: &str) -> Result<String, String> {
 }
 
 /// The new files and the commit message for an action on the current files.
-pub fn edit_for(action: &Action, backlog: &str, changelog: &str) -> Result<FileEdit, String> {
-    let only = |backlog: String, message: String| FileEdit { backlog, changelog: None, message };
+pub fn edit_for(action: &Action, backlog: &str, changelog: &str, concept: &str) -> Result<FileEdit, String> {
+    let edit = edit_without_close(action, backlog, changelog)?;
+    Ok(close_milestones(edit, changelog, concept))
+}
+
+/// A milestone this action left empty is closed in the same commit (develop
+/// process, section 7): heading and goal out, version up, changelog released.
+fn close_milestones(mut edit: FileEdit, old_changelog: &str, concept: &str) -> FileEdit {
+    let log = edit.changelog.clone().unwrap_or_else(|| old_changelog.to_string());
+    if let Some((backlog, changelog, concept)) = bookkeeping::close_empty_milestones(&edit.backlog, &log, concept, &runner::today()) {
+        edit.backlog = backlog;
+        edit.changelog = Some(changelog);
+        edit.concept = Some(concept);
+    }
+    edit
+}
+
+fn edit_without_close(action: &Action, backlog: &str, changelog: &str) -> Result<FileEdit, String> {
+    let only = |backlog: String, message: String| FileEdit { backlog, changelog: None, concept: None, message };
     match action {
         Action::Add { item_type, title, body, done_when } => {
             let (next, id) = bookkeeping::add_inbox_item(backlog, changelog, item_type, title, body, done_when)?;
@@ -66,6 +83,7 @@ pub fn edit_for(action: &Action, backlog: &str, changelog: &str) -> Result<FileE
             Ok(FileEdit {
                 backlog: bookkeeping::remove_item(backlog, id)?,
                 changelog: Some(bookkeeping::add_changelog_line(changelog, &line)),
+                concept: None,
                 message: format!("Backlog: drop {id}"),
             })
         }
@@ -75,7 +93,7 @@ pub fn edit_for(action: &Action, backlog: &str, changelog: &str) -> Result<FileE
 
 /// Make one action's commit on `main` and push it.
 pub fn run(project: &Path, action: &Action) -> Result<Landed, String> {
-    runner::backlog_action(project, |backlog, changelog| edit_for(action, backlog, changelog))
+    runner::backlog_action(project, |backlog, changelog, concept| edit_for(action, backlog, changelog, concept))
 }
 
 #[cfg(test)]
