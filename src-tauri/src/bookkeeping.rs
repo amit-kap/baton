@@ -431,8 +431,6 @@ pub fn add_note(src: &str, id: &str, note: &str) -> Result<String, String> {
 
 /// Move an item to `section`, at the end of that section's items; in `Open items`
 /// that is the end of the items with no milestone, above the first `###` heading.
-// T8 uses this for the Inbox actions (open, park).
-#[allow(dead_code)]
 pub fn move_item(src: &str, id: &str, section: &str) -> Result<String, String> {
     let kind = section_kind(section).ok_or_else(|| format!("unknown section {}", section))?;
     let d = Doc::new(src);
@@ -448,6 +446,79 @@ pub fn move_item(src: &str, id: &str, section: &str) -> Result<String, String> {
     out.extend(insert);
     out.extend_from_slice(&lines[at..]);
     Ok(d2.join(&out))
+}
+
+/// Move an item to the end of a milestone's items in Open items (`milestone` is
+/// its ID, `M2`). Errors when the milestone is not there.
+pub fn move_item_to_milestone(src: &str, id: &str, milestone: &str) -> Result<String, String> {
+    let d = Doc::new(src);
+    let it = find_or_err(&d, id)?;
+    let item: Vec<String> = d.lines[it.line..it.line + it.span].iter().map(|s| s.to_string()).collect();
+    let removed = d.join(&remove_lines(&d.owned(), it.line, it.span));
+
+    let d2 = Doc::new(&removed);
+    let ms = milestones(&d2);
+    let i = ms.iter().position(|m| m.id.eq_ignore_ascii_case(milestone.trim())).ok_or_else(|| format!("milestone {} not found", milestone))?;
+    let s = d2.section_of(K_OPEN).ok_or("no Open items section")?;
+    let end = ms.get(i + 1).map_or(s.end, |n| n.line);
+    let from = ms[i].line + ms[i].span;
+    let last = d2.items_in(s).into_iter().filter(|e| e.line >= from && e.line < end).last();
+    let at = last.map_or(from, |e| e.line + e.span);
+    let mut lines = d2.owned();
+    lines.splice(at..at, item);
+    Ok(d2.join(&lines))
+}
+
+/// The next free ID: `T` and one more than the highest number across both files.
+pub fn next_id(backlog: &str, changelog: &str) -> String {
+    let mut max = 0u64;
+    for src in [backlog, changelog] {
+        let d = Doc::new(src);
+        for (i, l) in d.lines.iter().enumerate() {
+            if d.fenced[i] {
+                continue;
+            }
+            if let Some(n) = parse_item(l).and_then(|p| p.id).and_then(|id| id.get(1..).and_then(|n| n.parse::<u64>().ok())) {
+                max = max.max(n);
+            }
+        }
+    }
+    format!("T{}", max + 1)
+}
+
+/// A new item with the next free ID, at the end of Inbox: the title line, the
+/// body (indented, blank lines dropped) and `Done when:`. Returns the file and the ID.
+pub fn add_inbox_item(
+    src: &str,
+    changelog: &str,
+    item_type: &str,
+    title: &str,
+    body: &str,
+    done_when: &str,
+) -> Result<(String, String), String> {
+    let title = one_line(title);
+    let done = one_line(done_when);
+    if title.is_empty() {
+        return Err("a title is needed".into());
+    }
+    if done.is_empty() {
+        return Err("Done when is needed".into());
+    }
+    if body.trim().is_empty() {
+        return Err("say what and why in a body line".into());
+    }
+    if !["bug", "feat", "ux", "chore"].contains(&item_type) {
+        return Err(format!("unknown type {item_type}"));
+    }
+    let id = next_id(src, changelog);
+    let mut item = vec![format!("- **{id}** `{item_type}` {title}")];
+    item.extend(body.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("  {l}")));
+    item.push(format!("  Done when: {done}"));
+    let d = Doc::new(src);
+    let (at, insert) = placement(&d, K_INBOX, "Inbox", &item);
+    let mut lines = d.owned();
+    lines.splice(at..at, insert);
+    Ok((d.join(&lines), id))
 }
 
 /// Write `Answer: {text}` right under the last `Question:` of an item in Open items.

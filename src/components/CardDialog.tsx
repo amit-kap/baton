@@ -1,6 +1,6 @@
 import { Badge } from "@amit-kap/glaze/components/badge";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, CirclePause, Send, Sparkles, Trash2, X, type LucideIcon } from "lucide-react";
+import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, CirclePause, Send, Trash2, X, type LucideIcon } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Dialog, DialogContent, DialogTitle } from "@amit-kap/glaze/components/dialog";
 import {
@@ -19,9 +19,6 @@ import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { cn } from "@amit-kap/glaze/lib/utils";
 import {
   TYPES,
-  idInUse,
-  isId,
-  nextId,
   settingFor,
   type Board,
   type BoardColumn,
@@ -30,8 +27,6 @@ import {
   type CardSettings,
   type Effort,
   type Model,
-  type Triaged,
-  type TriageResult,
   cardKey,
   formatCreated,
 } from "../lib/backlog";
@@ -43,12 +38,6 @@ import { Elapsed, STAGES, Stepper, stageOf } from "./CardView";
 import { LiveGlyph } from "./ui/LiveGlyph";
 import { RatingScale } from "./ui/RatingScale";
 import { TypeIcon, typeLabel } from "./ui/TypeIcon";
-
-/** Where a triaged card lands unless Amit picks another group. */
-export interface Spot {
-  group: string | null;
-  beforeRaw: string | null;
-}
 
 export interface Setting {
   model: Model;
@@ -75,8 +64,6 @@ export type DialogTarget =
       /** Set while the card is running: adds the live panel. */
       running?: { phase: string; attempt: number; since: number; detail?: string };
     }
-  /** The model's proposal for an Inbox card. */
-  | { kind: "proposal"; card: Card; spot: Spot; result: TriageResult }
   /** A new Inbox note. */
   | { kind: "new" };
 
@@ -100,12 +87,10 @@ interface Props {
   /** Resolves true when everything was written. */
   onSave: (card: Card, edit: CardEdit, withBody: boolean, setting: Setting | null) => Promise<boolean>;
   onAnswer?: (id: string, answer: string) => Promise<void>;
-  onDelete: (card: Card) => void;
-  /** Triage an Inbox card; the dialog closes and the proposal opens when ready. `edit` carries unsaved edits, saved first. */
-  onTriage?: (card: Card, edit?: CardEdit) => Promise<void> | void;
-  onAccept: (card: Card, spot: Spot, t: Triaged, setting: Setting) => void;
-  /** Adds a note to the Inbox: the title, then the body. */
-  onAdd: (title: string, body: string) => void;
+  /** Drops the item: asks why, then removes it. */
+  onDrop: (card: Card) => void;
+  /** Adds a note to the Inbox: its type, title, body and what proves it. */
+  onAdd: (type: string, title: string, body: string, doneWhen: string) => void;
 }
 
 // Title and body are edited in place: they look like the text they are, with no box around them.
@@ -113,7 +98,7 @@ const INLINE = "w-full resize-none overflow-hidden bg-transparent outline-none p
 const TITLE = "text-xl/7 font-semibold";
 const BODY = "text-sm/6";
 
-/** The card editor: one Dialog for editing, reading and triage proposals. */
+/** The card editor: one Dialog for editing and reading. */
 export function CardDialog(props: Props) {
   const { target, onClose } = props;
   // Esc and a click on the backdrop go through the editor's own close, which asks before discarding.
@@ -132,7 +117,6 @@ type Inner = Props & { guard: RefObject<(() => void) | null> };
 function Content({ target, ...rest }: Inner & { target: DialogTarget }) {
   if (target.kind === "view") return <ViewBody target={target} onClose={rest.onClose} guard={rest.guard} ratings={rest.ratings} onRate={rest.onRate} />;
   if (target.kind === "new") return <NewBody onClose={rest.onClose} onAdd={rest.onAdd} guard={rest.guard} />;
-  if (target.kind === "proposal") return <ProposalBody target={target} {...rest} />;
   return <EditBody target={target} {...rest} />;
 }
 
@@ -310,14 +294,6 @@ function TypeProperty({ type, onChange, options }: { type: string; onChange: (t:
   );
 }
 
-function GroupProperty({ group, groups, onChange }: { group: string | null; groups: string[]; onChange: (g: string) => void }) {
-  return (
-    <Property id="prop-group" label="Group">
-      <OptionSelect quiet id="prop-group" labelledBy="prop-group-label" label="Group" className="max-w-48" value={group ?? groups[0]} options={groups} onChange={onChange} />
-    </Property>
-  );
-}
-
 function SettingProperties({ model, effort, onModel, onEffort }: { model: Model; effort: Effort; onModel: (m: Model) => void; onEffort: (e: Effort) => void }) {
   return (
     <>
@@ -387,10 +363,10 @@ function DiscardDialog({ open, onOpenChange, title, description, onDiscard }: { 
   );
 }
 
-const DeleteButton = ({ onClick }: { onClick: () => void }) => (
+const DropButton = ({ onClick }: { onClick: () => void }) => (
   <Button variant="ghost" className="text-destructive hover:text-destructive" onClick={onClick}>
     <Trash2 />
-    Delete
+    Drop
   </Button>
 );
 
@@ -527,16 +503,19 @@ function RatingFields({ rating, onRate }: { rating?: Rating; onRate: (patch: Rat
 
 // ----- new Inbox note -----
 
-function NewBody({ onClose, onAdd, guard }: { onClose: () => void; onAdd: (title: string, body: string) => void; guard: RefObject<(() => void) | null> }) {
+function NewBody({ onClose, onAdd, guard }: { onClose: () => void; onAdd: (type: string, title: string, body: string, doneWhen: string) => void; guard: RefObject<(() => void) | null> }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [doneWhen, setDoneWhen] = useState("");
+  const [type, setType] = useState("feat");
   const [discard, setDiscard] = useState(false);
-  const dirty = !!(title.trim() || body.trim());
+  const dirty = !!(title.trim() || body.trim() || doneWhen.trim());
+  const ready = !!(title.trim() && body.trim() && doneWhen.trim());
   const close = () => (dirty ? setDiscard(true) : onClose());
   guard.current = close;
   const add = () => {
-    if (!title.trim()) return;
-    onAdd(title, body);
+    if (!ready) return;
+    onAdd(type, title, body, doneWhen);
     onClose();
   };
   return (
@@ -552,7 +531,7 @@ function NewBody({ onClose, onAdd, guard }: { onClose: () => void; onAdd: (title
           <Button variant="outline" onClick={close}>
             Cancel
           </Button>
-          <Button disabled={!title.trim()} onClick={add}>
+          <Button disabled={!ready} onClick={add}>
             Add to Inbox
           </Button>
         </>
@@ -561,6 +540,10 @@ function NewBody({ onClose, onAdd, guard }: { onClose: () => void; onAdd: (title
     >
       <TitleField value={title} onChange={setTitle} onEnter={add} />
       <BodyField value={body} onChange={setBody} />
+      <Input dir="auto" aria-label="Done when" placeholder="Done when" value={doneWhen} onChange={(e) => setDoneWhen(e.target.value)} />
+      <Properties>
+        <TypeProperty type={type} onChange={setType} options={TYPES} />
+      </Properties>
     </Shell>
   );
 }
@@ -569,7 +552,6 @@ function NewBody({ onClose, onAdd, guard }: { onClose: () => void; onAdd: (title
 
 function EditBody({
   target,
-  board,
   created,
   updated,
   order,
@@ -578,19 +560,16 @@ function EditBody({
   onClose,
   onSave,
   onAnswer,
-  onDelete,
-  onTriage,
+  onDrop,
   guard,
 }: Inner & { target: Extract<DialogTarget, { kind: "edit" }> }) {
   const { card, column } = target;
-  const groups = board.sections.find((s) => s.column === "open")?.groups.map((g) => g.title) ?? [];
   const initial = settingFor(settings, card.id);
   // A Needs you card's lines are the question and answers: shown, not edited.
   const withBody = column !== "needs";
   const [title, setTitle] = useState(card.text);
   const [body, setBody] = useState(card.body);
   const [type, setType] = useState(card.type ?? "");
-  const [group, setGroup] = useState(card.group);
   const [model, setModel] = useState<Model>(initial.model);
   const [effort, setEffort] = useState<Effort>(initial.effort);
   const [answer, setAnswer] = useState("");
@@ -602,11 +581,11 @@ function EditBody({
 
   const settingChanged = model !== initial.model || effort !== initial.effort;
   const dirty =
-    title !== card.text || (withBody && body.trim() !== card.body.trim()) || type !== (card.type ?? "") || group !== card.group || settingChanged;
+    title !== card.text || (withBody && body.trim() !== card.body.trim()) || type !== (card.type ?? "") || settingChanged;
 
   const close = () => (dirty ? setDiscard(true) : onClose());
   guard.current = close;
-  const edit = () => ({ title, body, type: card.id ? type : undefined, group: column === "open" && groups.length ? group : undefined });
+  const edit = () => ({ title, body, type: card.id ? type : undefined });
   const save = async () => {
     if (!title.trim() || saving) return;
     if (!dirty) return onClose();
@@ -646,30 +625,7 @@ function EditBody({
       onClose={close}
       initialFocus={target.focusAnswer ? answerRef : titleRef}
       onKeyDown={saveKey(save)}
-      start={
-        <>
-          <DeleteButton onClick={() => onDelete(card)} />
-          {column === "inbox" && onTriage && (
-            <Button
-              variant="ghost"
-              disabled={!title.trim() || saving}
-              title={dirty ? "Saves your edits, then asks Claude for an ID, type and group" : "Asks Claude for an ID, type and group"}
-              onClick={async () => {
-                setSaving(true);
-                try {
-                  await onTriage(card, dirty ? { title, body } : undefined);
-                  onClose();
-                } catch {
-                  setSaving(false);
-                }
-              }}
-            >
-              <Sparkles />
-              Triage
-            </Button>
-          )}
-        </>
-      }
+      start={card.id ? <DropButton onClick={() => onDrop(card)} /> : undefined}
       end={
         <>
           <Button variant="outline" onClick={close}>
@@ -720,133 +676,9 @@ function EditBody({
       {card.id && (
         <Properties>
           <TypeProperty type={type} onChange={setType} options={typeOptions(card.type ?? "")} />
-          {column === "open" && groups.length > 0 && <GroupProperty group={group} groups={groups} onChange={setGroup} />}
           <SettingProperties model={model} effort={effort} onModel={setModel} onEffort={setEffort} />
         </Properties>
       )}
-    </Shell>
-  );
-}
-
-// ----- triage proposal -----
-
-function ProposalBody({
-  target,
-  board,
-  created,
-  updated,
-  backlog,
-  changelog,
-  onClose,
-  onDelete,
-  onAccept,
-  guard,
-}: Inner & { target: Extract<DialogTarget, { kind: "proposal" }> }) {
-  const { card, spot, result } = target;
-  guard.current = null;
-  const groups = board.sections.find((s) => s.column === "open")?.groups.map((g) => g.title) ?? [];
-  const suggest = (_g: string | null) => nextId(backlog, changelog);
-  const [group, setGroup] = useState<string | null>(result.group);
-  const [id, setId] = useState(() => suggest(result.group));
-  const [touched, setTouched] = useState(false);
-  const [type, setType] = useState(result.type);
-  const [text, setText] = useState(result.text);
-  const [body, setBody] = useState(result.body);
-  const [model, setModel] = useState<Model>(result.model);
-  const [effort, setEffort] = useState<Effort>(result.effort);
-  const [error, setError] = useState<{ field: "id" | "title"; message: string } | null>(null);
-  const idRef = useRef<HTMLInputElement>(null);
-  const titleRef = useRef<HTMLTextAreaElement>(null);
-
-  const fail = (field: "id" | "title", message: string) => {
-    setError({ field, message });
-    (field === "id" ? idRef : titleRef).current?.focus();
-  };
-  const accept = () => {
-    const wanted = id.trim();
-    if (!isId(wanted)) return fail("id", "Use an ID like T12");
-    if (idInUse(backlog, changelog, wanted)) return fail("id", `${wanted} is already used`);
-    if (!text.trim()) return fail("title", "Write a title");
-    onAccept(card, spot, { id: wanted, type, group, text, body }, { model, effort });
-  };
-
-  return (
-    <Shell
-      status="inbox"
-      columnName="Inbox"
-      title="Triage proposal"
-      meta={<Dates created={created[cardKey(card)]} updated={updated?.[cardKey(card)]} />}
-      onClose={onClose}
-      onKeyDown={saveKey(accept)}
-      lead={
-        <>
-          <span className="text-sm text-muted-foreground">Claude proposes</span>
-          <div className="relative">
-            <Input
-              ref={idRef}
-              size="sm"
-              variant="quiet"
-              aria-label="ID"
-              aria-invalid={error?.field === "id" ? true : undefined}
-              aria-describedby={error?.field === "id" ? "proposal-id-error" : undefined}
-              value={id}
-              className="w-20 font-mono"
-              onChange={(e) => {
-                setId(e.target.value);
-                setTouched(true);
-                setError(null);
-              }}
-            />
-            {error?.field === "id" && (
-              <p id="proposal-id-error" className="absolute top-full left-0 z-10 mt-1 text-xs whitespace-nowrap text-destructive">
-                {error.message}
-              </p>
-            )}
-          </div>
-        </>
-      }
-      start={result.duplicateOf ? <DeleteButton onClick={() => onDelete(card)} /> : undefined}
-      end={
-        <>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={accept}>Accept</Button>
-        </>
-      }
-    >
-      {result.duplicateOf && (
-        <p data-status="needs" className="rounded-md bg-status/10 px-3 py-2 text-sm">
-          This may repeat {result.duplicateOf}. Delete it, or accept it as a new item.
-        </p>
-      )}
-      <TitleField
-        inputRef={titleRef}
-        value={text}
-        onChange={(v) => {
-          setText(v);
-          setError(null);
-        }}
-        onEnter={accept}
-        error={error?.field === "title" ? error.message : null}
-        errorId="proposal-title-error"
-      />
-      <BodyField value={body} onChange={setBody} />
-      <Properties>
-        <TypeProperty type={type} onChange={setType} options={TYPES} />
-        {groups.length > 0 && (
-          <GroupProperty
-            group={group}
-            groups={groups}
-            onChange={(g) => {
-              setGroup(g);
-              if (!touched) setId(suggest(g));
-              setError(null);
-            }}
-          />
-        )}
-        <SettingProperties model={model} effort={effort} onModel={setModel} onEffort={setEffort} />
-      </Properties>
     </Shell>
   );
 }

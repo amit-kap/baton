@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { onBoardChanged, readBoard, watchProject, writeBacklog } from "./api";
-import { errorToast } from "./notify";
+import { boardAction, onBoardChanged, readBoard, watchProject, writeBacklog, type BoardAction } from "./api";
+import { errorToast, pushNotice } from "./notify";
 
 export interface BoardState {
   backlog: string | null;
@@ -13,9 +13,10 @@ export interface BoardState {
 
 /**
  * One project's board files. `apply` runs an edit on the latest backlog.md
- * text and writes it; writes run one at a time, and a write whose base no
- * longer matches the disk is refused and the board reloads. Resolves true
- * when the file was written.
+ * text and commits it as `message` (`Backlog: edit T12`); `act` makes one of
+ * the Inbox actions' commits. Both run one at a time, and a write whose base
+ * no longer matches the disk is refused and the board reloads. Both resolve
+ * true when the commit was made.
  */
 export function useBoard(dir: string | null) {
   const [state, setState] = useState<BoardState>({ backlog: null, changelog: null, branch: null, build: null, error: null, loading: true });
@@ -58,7 +59,7 @@ export function useBoard(dir: string | null) {
   }, [dir, load]);
 
   const apply = useCallback(
-    (edit: (src: string) => string): Promise<boolean> => {
+    (edit: (src: string) => string, message: string): Promise<boolean> => {
       if (!dir) return Promise.resolve(false);
       const run = queue.current.then(async (): Promise<boolean> => {
         const base = backlog.current;
@@ -73,9 +74,10 @@ export function useBoard(dir: string | null) {
         }
         if (next === base) return false;
         try {
-          await writeBacklog(dir, base, next);
+          const landed = await writeBacklog(dir, base, next, message);
           backlog.current = next;
           setState((s) => ({ ...s, backlog: next }));
+          pushNotice(landed);
           return true;
         } catch (e) {
           const conflict = String(e).includes("conflict");
@@ -93,5 +95,25 @@ export function useBoard(dir: string | null) {
     [dir, load],
   );
 
-  return { ...state, apply, reload: load };
+  const act = useCallback(
+    (action: BoardAction): Promise<boolean> => {
+      if (!dir) return Promise.resolve(false);
+      const run = queue.current.then(async (): Promise<boolean> => {
+        try {
+          pushNotice(await boardAction(dir, action));
+          await load();
+          return true;
+        } catch (e) {
+          errorToast("Nothing was committed", e);
+          await load();
+          return false;
+        }
+      });
+      queue.current = run;
+      return run;
+    },
+    [dir, load],
+  );
+
+  return { ...state, apply, act, reload: load };
 }

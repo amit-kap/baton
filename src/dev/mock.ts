@@ -9,7 +9,7 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import type { Config, Current, Mode, Project, ProjectState, Stamp, Usage } from "../lib/api";
-import { deleteCard, parseBacklog, parseChangelog } from "../lib/backlog";
+import { addToInbox, deleteCard, moveCard, parseBacklog, parseChangelog } from "../lib/backlog";
 import type { AcceptedRule, Proposal } from "../lib/proposals";
 import type { Stats, StatsRange } from "../lib/stats";
 import { mergeRating, type PendingRating, type RatingInput, type Ratings } from "../lib/ratings";
@@ -408,12 +408,39 @@ const commands: Record<string, (a: Args) => unknown> = {
     return { runs: 33, asks: 20, resolved: 19 };
   },
   read_board: ({ dir }) => ({ build: null, ...(boards[dir] ?? { backlog: null, changelog: null, branch: null }) }),
-  write_backlog: ({ dir, expected, content }) => {
+  write_backlog: ({ dir, expected, content, message }) => {
     const b = boards[dir];
     if (!b || b.backlog !== expected) throw "conflict: backlog.md changed";
     b.backlog = content;
     const p = projects.find((x) => x.path === dir);
     if (p) p.backlogChanged = now();
+    return { message, pushed: true, pushError: null };
+  },
+  board_action: async ({ dir, action }) => {
+    await wait(300);
+    const b = boards[dir];
+    if (!b?.backlog) throw "no backlog";
+    const a = action as { kind: string; id: string; milestone?: string; reason?: string; itemType?: string; title?: string; body?: string; doneWhen?: string };
+    const card = parseBacklog(b.backlog).cards.find((c) => c.id === a.id);
+    let message = `Backlog: ${a.kind} ${a.id}`;
+    if (a.kind === "add") {
+      b.backlog = addToInbox(b.backlog, b.changelog, { type: a.itemType!, title: a.title!, body: a.body!, doneWhen: a.doneWhen! });
+      message = "Backlog: add";
+    } else if (!card) throw `${a.id} is not on the board`;
+    else if (a.kind === "open") b.backlog = moveCard(b.backlog, card, { column: "open", group: null });
+    else if (a.kind === "openIn") {
+      const group = parseBacklog(b.backlog).sections.flatMap((s) => s.groups).find((g) => g.title.split(" ")[0] === a.milestone);
+      b.backlog = moveCard(b.backlog, card, { column: "open", group: group?.title ?? null });
+      message = `Backlog: open ${a.id} in ${a.milestone}`;
+    } else if (a.kind === "park") b.backlog = moveCard(b.backlog, card, { column: "parked" });
+    else if (a.kind === "drop") {
+      b.backlog = deleteCard(b.backlog, card);
+      b.changelog = (b.changelog ?? "# Changelog\n\n## Unreleased\n").replace(/(## Unreleased\n)/, `$1- **${a.id}** dropped: ${a.reason}.\n`);
+    }
+    const p = projects.find((x) => x.path === dir);
+    if (p) p.backlogChanged = now();
+    await emit("board-changed", dir);
+    return { message, pushed: true, pushError: null };
   },
   watch_project: () => undefined,
   runner_snapshot: ({ projects: paths }) => ({ projects: (paths as string[]).map(stateOf), usage, config }),
@@ -431,7 +458,10 @@ const commands: Record<string, (a: Args) => unknown> = {
     delete timers[dir];
     changed();
   },
-  runner_answer: () => wait(400),
+  runner_answer: async ({ id }) => {
+    await wait(400);
+    return { message: `Backlog: answer ${id}`, pushed: true, pushError: null };
+  },
   runner_set_config: ({ config: c }) => {
     config = c;
     changed();
@@ -447,10 +477,6 @@ const commands: Record<string, (a: Args) => unknown> = {
   },
   open_path: ({ path }) => console.info("open", path),
   reveal_path: ({ path }) => console.info("reveal", path),
-  triage: async () => {
-    await wait(1500);
-    return JSON.stringify({ type: "bug", group: "Canvas", letter: "C", title: "Fill picker jumps on kind switch", body: "The popover moves 194 px when Gradient is chosen near the window's bottom.\nDone when the switch stays under the pointer.", model: "sonnet", effort: "medium", duplicateOf: null });
-  },
   suggest_models: async ({ prompt }) => {
     await wait(1200);
     const ids = [...String(prompt).matchAll(/^- ([A-Z]+[0-9]+):/gm)].map((m) => m[1]);

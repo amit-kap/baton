@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowUpToLine,
+  ArrowRight,
   Ban,
   Circle,
   CircleAlert,
@@ -14,7 +14,6 @@ import {
   FolderInput,
   FolderOpen,
   Gauge,
-  Inbox,
   MessageSquareReply,
   OctagonX,
   Pause,
@@ -24,7 +23,6 @@ import {
   Sparkles,
   Tag,
   Trash2,
-  Undo2,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
@@ -40,21 +38,15 @@ import {
   EFFORTS,
   MODELS,
   TYPES,
-  addToInbox,
-  deleteCard,
   doneStats,
-  moveCard,
   parseBacklog,
   parseChangelog,
   parseSuggestions,
-  parseTriage,
   saveCard,
   setType,
   settingFor,
   settingLabel,
   suggestPrompt,
-  triageCard,
-  triagePrompt,
   unsetCards,
   waiting,
   type Card,
@@ -62,19 +54,18 @@ import {
   type BoardColumn,
   type ColumnId,
   type DoneEntry,
-  type Triaged,
-  type TriageResult,
   cardKey,
   splitTitle,
 } from "../lib/backlog";
-import { openPath, type Current, setCardModel, setCardModels, suggestModels, triage, modelRules } from "../lib/api";
+import { openPath, type BoardAction, type Current, setCardModel, setCardModels, suggestModels, modelRules } from "../lib/api";
 import { useCardModels } from "../lib/useCardModels";
 import { useCardCreated } from "../lib/useCardCreated";
 import { useCardUpdated } from "../lib/useCardUpdated";
 import { LiveGlyph } from "./ui/LiveGlyph";
 import type { Ratings, RatingPatch } from "../lib/ratings";
 import { CardView } from "./CardView";
-import { CardDialog, type DialogTarget, type Setting, type Spot } from "./CardDialog";
+import { CardDialog, type DialogTarget, type Setting } from "./CardDialog";
+import { DropDialog } from "./DropDialog";
 import { SuggestDialog, type Suggestions } from "./SuggestDialog";
 import type { MenuEntry } from "./CardMenu";
 import { errorToast } from "../lib/notify";
@@ -82,8 +73,10 @@ import { errorToast } from "../lib/notify";
 interface Props {
   backlog: string;
   changelog: string | null;
-  /** Runs an edit on the latest backlog.md; resolves true when the file was written. */
-  apply: (edit: (src: string) => string) => Promise<boolean>;
+  /** Runs an edit on the latest backlog.md and commits it as `message`; resolves true when it was committed. */
+  apply: (edit: (src: string) => string, message: string) => Promise<boolean>;
+  /** Makes the commit of one Inbox action (add, open, park, drop, answer); resolves true when it was committed. */
+  act: (action: BoardAction) => Promise<boolean>;
   /** The project folder. */
   dir: string;
   /** Stop the runner's current item now. */
@@ -101,22 +94,20 @@ interface Props {
 interface Drop {
   column: BoardColumn;
   group: string | null;
-  beforeKey: string | null;
 }
 
-type Triage = { status: "loading"; spot: Spot } | { status: "proposal"; card: Card; spot: Spot; result: TriageResult };
-
-/** Which drops are allowed: Inbox, Open and Parked trade cards; WIP, Needs you and Done are derived and take none. */
+/**
+ * Which drops are allowed, each one an action: a drop into Open opens the item (in a milestone when
+ * dropped on its lane), a drop into Parked parks it. Nothing else moves; WIP, Needs you and Done are derived.
+ */
 const MOVES: Record<ColumnId, BoardColumn[]> = {
-  inbox: ["inbox", "open", "parked"],
-  open: ["inbox", "open", "parked"],
-  parked: ["inbox", "open", "parked"],
+  inbox: ["open", "parked"],
+  open: ["parked"],
+  parked: ["open"],
 };
 
-const firstWords = (s: string) => {
-  const t = s.replace(/\*\*|`/g, "").trim();
-  return t.length > 32 ? t.slice(0, 32).trimEnd() + "..." : t;
-};
+/** `M2` from the milestone heading `M2 Sharing`. */
+const milestoneId = (group: string) => group.split(/\s+/)[0];
 
 interface Lane {
   group: string | null;
@@ -180,7 +171,7 @@ const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-
 const NONE: Current[] = [];
 const NO_RATINGS: Ratings = {};
 
-export function Board({ backlog, changelog, apply, dir, onStopNow, running = NONE, actionsSlot = null, onAnswer, ratings = NO_RATINGS, onRate }: Props) {
+export function Board({ backlog, changelog, apply, act, dir, onStopNow, running = NONE, actionsSlot = null, onAnswer, ratings = NO_RATINGS, onRate }: Props) {
   const board = useMemo(() => parseBacklog(backlog), [backlog]);
   const done = useMemo(() => (changelog ? parseChangelog(changelog, Infinity) : []), [changelog]);
   const finished = useMemo(() => (changelog ? doneStats(changelog) : { total: 0, today: 0, week: 0 }), [changelog]);
@@ -190,7 +181,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
   const equalWidths = () => groupRef.current?.setLayout(EQUAL);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
-  const [triages, setTriages] = useState<Record<string, Triage>>({});
+  const [dropping, setDropping] = useState<Card | null>(null);
   const settings = useCardModels(dir);
   const [created, remember, createdLoaded] = useCardCreated(dir);
   // An item that appears without a time (typed into backlog.md by hand, not yet committed): it was created now.
@@ -226,11 +217,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     return out;
   };
 
-  /** Where a card dropped on the bare column goes: the milestones are only for a drop on their own lane. */
-  const lastGroup = (_column: BoardColumn) => null;
-
-  const setDropIfChanged = (d: Drop) =>
-    setDrop((cur) => (cur && cur.column === d.column && cur.group === d.group && cur.beforeKey === d.beforeKey ? cur : d));
+  const setDropIfChanged = (d: Drop) => setDrop((cur) => (cur && cur.column === d.column && cur.group === d.group ? cur : d));
 
   const dragged = board.cards.find((c) => c.key === dragKey) ?? null;
   const accepts = (column: BoardColumn) => !dragged || MOVES[dragged.column].includes(column);
@@ -243,70 +230,27 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     return false;
   };
 
-  const overCard = (e: React.DragEvent, column: BoardColumn, lane: Lane, i: number) => {
+  const overCard = (e: React.DragEvent, column: BoardColumn, lane: Lane) => {
     if (!dragKey) return;
     if (!allow(e, column)) return e.stopPropagation();
     e.preventDefault();
     e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const upper = e.clientY < rect.top + rect.height / 2;
-    const before = upper ? lane.cards[i] : lane.cards[i + 1] ?? null;
-    setDropIfChanged({ column, group: lane.group, beforeKey: before?.key ?? null });
+    setDropIfChanged({ column, group: lane.group });
   };
 
+  /** A drop is the matching action: into Open opens (in the lane's milestone), into Parked parks. */
   const commitDrop = () => {
     const card = board.cards.find((c) => c.key === dragKey);
     const target = drop;
     setDragKey(null);
     setDrop(null);
-    if (!card || !target || !MOVES[card.column].includes(target.column)) return;
-    const before = board.cards.find((c) => c.key === target.beforeKey) ?? null;
-    if (card.column === "inbox" && target.column === "open" && !card.id) {
-      startTriage(card, { group: target.group, beforeRaw: before?.raw ?? null });
-      return;
-    }
-    apply((src) => moveCard(src, card, { column: target.column as ColumnId, group: target.group, before }));
+    if (!card?.id || !target || !MOVES[card.column].includes(target.column)) return;
+    if (target.column === "parked") act({ kind: "park", id: card.id });
+    else if (target.group) act({ kind: "openIn", id: card.id, milestone: milestoneId(target.group) });
+    else act({ kind: "open", id: card.id });
   };
-
-  // ----- triage -----
 
   const openGroups = board.sections.find((s) => s.column === "open")?.groups.map((g) => g.title) ?? [];
-
-  const startTriage = async (card: Card, spot: Spot) => {
-    if (triages[card.raw]) return;
-    setTriages((t) => ({ ...t, [card.raw]: { status: "loading", spot } }));
-    try {
-      const rules = await modelRules(dir).catch(() => []);
-      const json = await triage(dir, triagePrompt(board, changelog, card.body ? `${card.text}\n${card.body}` : card.text, rules));
-      const result = parseTriage(json, openGroups);
-      setTriages((t) => ({ ...t, [card.raw]: { status: "proposal", card, spot, result } }));
-    } catch (e) {
-      clearTriage(card);
-      errorToast("Could not triage", e);
-    }
-  };
-
-  const clearTriage = (card: Card) =>
-    setTriages((t) => {
-      const { [card.raw]: _, ...rest } = t;
-      return rest;
-    });
-
-  const acceptTriage = (card: Card, spot: Spot, t: Triaged, setting: Setting) => {
-    // Before the write: the new ID keeps the note's time.
-    remember({ [t.id]: created[cardKey(card)] ?? Math.floor(Date.now() / 1000) });
-    apply((src) => {
-      const b = parseBacklog(src);
-      const fresh = b.cards.find((c) => c.column === "inbox" && c.raw === card.raw);
-      if (!fresh) throw new Error("stale card");
-      const before = spot.beforeRaw ? b.cards.find((c) => c.column === "open" && c.raw === spot.beforeRaw) ?? null : null;
-      return triageCard(src, fresh, t, before);
-    }).then((ok) => {
-      if (!ok) return;
-      clearTriage(card);
-      setCardModel(dir, t.id, setting.model, setting.effort).catch((e) => errorToast("Could not save the model", e));
-    });
-  };
 
   // ----- the card dialog -----
 
@@ -355,27 +299,21 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
         // Stale: nothing to carry.
       }
     }
-    if (textChanged && !(await apply((src) => saveCard(src, card, edit, withBody)))) return false;
+    if (textChanged && !(await apply((src) => saveCard(src, card, edit, withBody), `Backlog: edit ${card.id ?? "item"}`))) return false;
     if (setting && card.id) {
       await setCardModel(dir, card.id, setting.model, setting.effort).catch((e) => errorToast("Could not save the model", e));
     }
     return true;
   };
 
-  const proposal = Object.values(triages).find((t) => t.status === "proposal");
   // An open view of a running item follows the run; when the run ends it keeps the last step it saw.
   const followed = dialog?.kind === "view" && dialog.running ? running.find((r) => r.itemId.toLowerCase() === dialog.id?.toLowerCase()) : undefined;
-  const shown: DialogTarget | null =
+  const target: DialogTarget | null =
     dialog?.kind === "view" && followed
       ? { ...dialog, running: { phase: followed.phase, attempt: followed.attempt, since: followed.startedAt, detail: followed.detail } }
       : dialog;
-  const target: DialogTarget | null =
-    shown ?? (proposal?.status === "proposal" ? { kind: "proposal", card: proposal.card, spot: proposal.spot, result: proposal.result } : null);
 
-  const closeDialog = () => {
-    if (dialog) setDialog(null);
-    else if (proposal?.status === "proposal") clearTriage(proposal.card);
-  };
+  const closeDialog = () => setDialog(null);
 
   // ----- suggest models -----
 
@@ -400,37 +338,13 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     }
   };
 
-  // ----- delete with undo -----
+  // ----- drop -----
 
-  const remove = (card: Card) => {
-    let before = "";
-    let after = "";
-    apply((src) => {
-      before = src;
-      after = deleteCard(src, card);
-      return after;
-    }).then((ok) => {
-      if (!ok) return;
-      clearTriage(card);
-      setDialog((d) => (d?.kind === "edit" && d.card.key === card.key ? null : d));
-      toast.add({
-        title: `Deleted ${card.id ?? firstWords(card.text)}`,
-        timeout: 8000,
-        actionProps: {
-          children: "Undo",
-          onClick: () => {
-            let changed = false;
-            apply((cur) => {
-              if (cur !== after) {
-                changed = true;
-                return cur;
-              }
-              return before;
-            }).then(() => changed && errorToast("Could not undo: the file changed"));
-          },
-        },
-      });
-    });
+  /** Asks why first; the item leaves the backlog and the reason goes into the changelog. */
+  const askDrop = (card: Card) => {
+    if (!card.id) return;
+    setDialog((d) => (d?.kind === "edit" && d.card.key === card.key ? null : d));
+    setDropping(card);
   };
 
   // ----- the card menu -----
@@ -442,13 +356,24 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
   };
 
   const menuFor = (card: Card, column: BoardColumn, live: boolean) => (api: { edit: () => void; answer: () => void }) => {
-    const del: MenuEntry = { label: "Delete", icon: Trash2, destructive: true, separatorBefore: true, onSelect: () => remove(card) };
+    const del: MenuEntry = { label: "Drop", icon: Trash2, destructive: true, separatorBefore: true, onSelect: () => askDrop(card) };
     const edit: MenuEntry = { label: "Edit", icon: Pencil, onSelect: api.edit };
-    const toOpen: MenuEntry = {
-      label: "Open",
-      icon: Undo2,
-      onSelect: () => apply((src) => moveCard(src, card, { column: "open", group: null })),
-    };
+    const id = card.id;
+    const toOpen: MenuEntry[] = id
+      ? [
+          { label: "Open", icon: ArrowRight, onSelect: () => act({ kind: "open", id }) },
+          ...(openGroups.length
+            ? [
+                {
+                  label: "Open in a milestone",
+                  icon: FolderInput,
+                  choices: openGroups.map((g) => ({ label: g, onSelect: () => act({ kind: "openIn", id, milestone: milestoneId(g) }) })),
+                } satisfies MenuEntry,
+              ]
+            : []),
+        ]
+      : [];
+    const park: MenuEntry[] = id ? [{ label: "Park", icon: Pause, onSelect: () => act({ kind: "park", id }) }] : [];
     if (live) {
       if (!card.id) return [];
       return [
@@ -456,17 +381,11 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
         { label: "Open worktree folder", icon: FolderOpen, onSelect: () => openPath(worktree(card)).catch((e) => errorToast("Could not open the folder", e)) },
       ];
     }
-    const triageEntry: MenuEntry = {
-      label: "Triage",
-      icon: Sparkles,
-      onSelect: () => startTriage(card, { group: openGroups[0] ?? null, beforeRaw: null }),
-    };
-    if (column === "inbox") return [edit, triageEntry, del];
-    if (column === "parked") return [edit, toOpen, del];
+    if (column === "inbox") return [edit, ...toOpen, ...park, ...(id ? [del] : [])];
+    if (column === "parked") return [edit, ...toOpen, ...(id ? [del] : [])];
     if (column === "needs") {
-      return [edit, ...(card.id && onAnswer ? [{ label: "Answer", icon: MessageSquareReply, onSelect: api.answer }] : []), del];
+      return [edit, ...(card.id && onAnswer ? [{ label: "Answer", icon: MessageSquareReply, onSelect: api.answer }] : []), ...park, ...(id ? [del] : [])];
     }
-    const first = board.cards.find((c) => c.column === "open" && !isLive(c) && c.group === card.group);
     const now = settingFor(settings, card.id);
     const stored = settings[Object.keys(settings).find((k) => k.toLowerCase() === card.id?.toLowerCase()) ?? ""];
     const save = (model: string | null, effort: string | null) =>
@@ -493,30 +412,13 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
             {
               label: "Change type",
               icon: Tag,
-              choices: TYPES.map((t) => ({ label: t, current: card.type === t, onSelect: () => apply((src) => setType(src, card, t)) })),
+              choices: TYPES.map((t) => ({ label: t, current: card.type === t, onSelect: () => apply((src) => setType(src, card, t), `Backlog: edit ${card.id}`) })),
             } satisfies MenuEntry,
           ]
-        : [triageEntry]),
+        : []),
       ...modelEntries,
-      ...(first && first.line !== card.line
-        ? [{ label: "Move to top", icon: ArrowUpToLine, onSelect: () => apply((src) => moveCard(src, card, { column: "open", group: card.group, before: first })) }]
-        : []),
-      ...(openGroups.length
-        ? [
-            {
-              label: "Move to milestone",
-              icon: FolderInput,
-              choices: openGroups.map((g) => ({
-                label: g,
-                current: card.group === g,
-                onSelect: () => apply((src) => moveCard(src, card, { column: "open", group: g })),
-              })),
-            } satisfies MenuEntry,
-          ]
-        : []),
-      { label: "Park", icon: Pause, onSelect: () => apply((src) => moveCard(src, card, { column: "parked" })) },
-      { label: "Back to Inbox", icon: Inbox, onSelect: () => apply((src) => moveCard(src, card, { column: "inbox" })) },
-      del,
+      ...park,
+      ...(id ? [del] : []),
     ];
   };
 
@@ -524,17 +426,14 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     live
       ? undefined
       : column === "open" && !card.id
-        ? { icon: Ban, text: "Won't run: not triaged" }
+        ? { icon: Ban, text: "Won't run: no ID" }
         : undefined;
 
-  const submitNew = (title: string, body: string) => {
-    const text = body.trim() ? `${title.trim()}\n${body.trim()}` : title.trim();
-    if (!text) return;
-    const { title: t } = splitTitle(text);
-    remember({ [`note:${t.trim()}`]: Math.floor(Date.now() / 1000) });
-    // T8 replaces this with the Inbox actions; until then the item gets the body it was typed with and a placeholder check.
-    const { title: head, body: rest } = splitTitle(text);
-    apply((src) => addToInbox(src, changelog, { type: "feat", title: head, body: rest || head, doneWhen: "(to be written)" }));
+  const submitNew = (type: string, title: string, body: string, doneWhen: string) => {
+    const { title: head } = splitTitle(title);
+    if (!head) return;
+    remember({ [`note:${head}`]: Math.floor(Date.now() / 1000) });
+    act({ kind: "add", itemType: type, title: head, body: body.trim(), doneWhen: doneWhen.trim() });
   };
 
   // "N" adds an item, from anywhere on the board. By key position, so it works on a Hebrew layout too.
@@ -668,19 +567,13 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
         onAnswer={onAnswer}
         ratings={ratings}
         onRate={onRate}
-        onDelete={remove}
-        onTriage={async (card, edit) => {
-          let target = card;
-          if (edit) {
-            const fresh = parseBacklog(saveCard(backlog, card, edit)).cards.find((c) => c.line === card.line);
-            if (!fresh) throw new Error("stale card");
-            if (!(await saveEdit(card, edit, true, null))) throw new Error("not saved");
-            target = fresh;
-          }
-          startTriage(target, { group: openGroups[0] ?? null, beforeRaw: null });
-        }}
-        onAccept={acceptTriage}
+        onDrop={askDrop}
         onAdd={submitNew}
+      />
+      <DropDialog
+        item={dropping?.id ? { id: dropping.id, title: dropping.text } : null}
+        onClose={() => setDropping(null)}
+        onDrop={(id, reason) => act({ kind: "drop", id, reason })}
       />
       <SuggestDialog
         items={suggest?.status === "ready" ? suggest.items : null}
@@ -706,7 +599,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
         onDragOver={(e) => {
           if (!dragKey || !allow(e, column)) return;
           e.preventDefault();
-          setDropIfChanged({ column, group: lastGroup(column), beforeKey: null });
+          setDropIfChanged({ column, group: null });
         }}
         onDrop={(e) => {
           e.preventDefault();
@@ -724,7 +617,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
         <div role="list" className={LIST}>
           {count === 0 && !(isTarget && drop) && <Empty />}
           {ls.map((lane) => {
-            const laneEnd = isTarget && drop?.beforeKey === null && drop.group === lane.group;
+            const laneEnd = isTarget && drop?.group === lane.group;
             return (
               <div
                 key={lane.group ?? "_"}
@@ -733,21 +626,19 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
                   if (!dragKey || !lane.group || !allow(e, column)) return;
                   e.preventDefault();
                   e.stopPropagation();
-                  setDropIfChanged({ column, group: lane.group, beforeKey: null });
+                  setDropIfChanged({ column, group: lane.group });
                 }}
               >
                 {lane.group && (
                   <h3 dir="auto" title={lane.group} className="truncate px-1 text-xs font-medium text-foreground/70">{lane.group}</h3>
                 )}
-                {lane.cards.map((card, i) => {
+                {lane.cards.map((card) => {
                   const run = runOf(card);
                   const live = !!run;
-                  const tri = column === "inbox" ? triages[card.raw] : undefined;
                   const key = cardKey(card);
                   const questions = card.extra.filter((l) => QUESTION.test(l));
                   return (
                     <div key={card.key} className="flex flex-col gap-2">
-                      {isTarget && drop?.beforeKey === card.key && <Indicator />}
                       <CardView
                         id={card.id}
                         type={card.type}
@@ -759,10 +650,9 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
                         model={card.id ? (({ model, effort, explicit }) => ({ label: settingLabel(model, effort), explicit }))(settingFor(settings, card.id)) : undefined}
                         created={created[key]}
                         updated={updated[key]}
-                        busy={!!tri}
                         marker={marker(card, column, live)}
                         menu={menuFor(card, column, live)}
-                        onDelete={live ? undefined : () => remove(card)}
+                        onDelete={live || !card.id ? undefined : () => askDrop(card)}
                         dragging={dragKey === card.key}
                         onOpen={(focusAnswer) => openCard(card, column, live, focusAnswer)}
                         onAnswer={column === "needs" ? () => openCard(card, column, false, true) : undefined}
@@ -775,15 +665,8 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
                           setDragKey(null);
                           setDrop(null);
                         }}
-                        onDragOver={(e) => overCard(e, column, lane, i)}
-                      >
-                        {tri?.status === "loading" && (
-                          <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <Spinner className="size-4" />
-                            Triaging
-                          </p>
-                        )}
-                      </CardView>
+                        onDragOver={(e) => overCard(e, column, lane)}
+                      />
                     </div>
                   );
                 })}

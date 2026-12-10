@@ -30,7 +30,7 @@ interface Props {
   run?: Current | null;
   children?: React.ReactNode;
   dragging?: boolean;
-  /** Busy with something else (triage): not draggable, openable or deletable. */
+  /** Busy with something else: not draggable, openable or deletable. */
   busy?: boolean;
   /** "Sonnet · medium", and whether it was set on this item or comes from the project. */
   model?: { label: string; explicit: boolean };
@@ -115,7 +115,7 @@ export function CardView({
   const root = useRef<HTMLDivElement>(null);
   const live = !!run;
 
-  // Busy cards (triage running) do not open; live and Done cards open to read.
+  // Busy cards do not open; live and Done cards open to read.
   const fixed = readOnly || live || busy;
   const open = () => {
     if (!busy) onOpen?.();

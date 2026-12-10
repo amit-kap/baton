@@ -363,7 +363,6 @@ fn state_file(home: &Path, project: &str) -> PathBuf {
     home.join("projects").join(format!("{name}.json"))
 }
 
-pub const TRIAGE_SCHEMA: &str = r#"{"type":"object","properties":{"type":{"type":"string","enum":["bug","ux","feat","ax","chore"]},"group":{"type":["string","null"]},"title":{"type":"string"},"body":{"type":"string"},"letter":{"type":"string"},"duplicateOf":{"type":["string","null"]},"model":{"type":"string","enum":["haiku","sonnet","opus","fable"]},"effort":{"type":"string","enum":["low","medium","high"]}},"required":["type","group","title","body","letter","duplicateOf","model","effort"]}"#;
 
 pub const SUGGEST_SCHEMA: &str = r#"{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"model":{"type":"string","enum":["haiku","sonnet","opus","fable"]},"effort":{"type":"string","enum":["low","medium","high"]}},"required":["id","model","effort"]}}},"required":["items"]}"#;
 
@@ -423,7 +422,7 @@ fn models_file(home: &Path, project: &str) -> PathBuf {
 }
 
 /// The answer inside `claude -p --output-format json`: `structured_output`, else `result`.
-pub fn parse_triage_output(stdout: &str) -> Result<String, String> {
+pub fn parse_structured_output(stdout: &str) -> Result<String, String> {
     let v: serde_json::Value =
         serde_json::from_str(stdout.trim()).map_err(|_| "Claude Code gave no answer".to_string())?;
     if v["is_error"].as_bool() == Some(true) {
@@ -806,13 +805,7 @@ impl Manager {
             }
         }
         let out = cmd.output().map_err(|e| format!("Could not run claude: {e}"))?;
-        parse_triage_output(&String::from_utf8_lossy(&out.stdout))
-    }
-
-    /// One model call to turn a raw Inbox line into an item: no tools, JSON
-    /// out. Returns the structured answer as a JSON string.
-    pub fn triage(&self, dir: &str, prompt: &str) -> Result<String, String> {
-        self.ask_haiku(dir, prompt, TRIAGE_SCHEMA, "triage")
+        parse_structured_output(&String::from_utf8_lossy(&out.stdout))
     }
 
     /// One model call proposing a model and effort per card.
@@ -1241,24 +1234,23 @@ impl Manager {
     // ----- Needs you -----
 
     /// Amit's answer: written under the item's last question; the item keeps its place.
-    pub fn answer(&self, project: &str, id: &str, answer: &str) -> Result<(), String> {
+    pub fn answer(&self, project: &str, id: &str, answer: &str) -> Result<runner::Landed, String> {
         let a = answer.trim();
         if a.is_empty() {
             return Err("empty answer".into());
         }
-        {
+        let landed = {
             let _g = self.asks_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            runner::backlog_commit(Path::new(project), &format!("{id}: answered (Baton)"), |src| {
-                bookkeeping::answer_item(src, id, a)
-            })?;
+            let landed = crate::backlog_ops::run(Path::new(project), &crate::backlog_ops::Action::Answer { id: id.to_string(), answer: a.to_string() })?;
             let name = runner::project_name(Path::new(project));
             let open = asks::open_asks(&asks::read(&self.home), &name);
             let ask = open.iter().find(|o| o.item.eq_ignore_ascii_case(id));
             let line = asks::resolve_line(&name, id, "answered_in_app", a, ask, now());
             asks::append(&self.home, &asks::AskLine::Resolved(line));
-        }
+            landed
+        };
         (self.notify)();
-        Ok(())
+        Ok(landed)
     }
 
     /// Log a `resolved` line for every open ask whose item stopped waiting
@@ -1365,15 +1357,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn triage_output_is_the_structured_answer() {
+    fn structured_output_is_the_answer() {
         let ok = r#"{"is_error":false,"result":"","structured_output":{"type":"bug","group":null,"text":"x","letter":"B","duplicateOf":null}}"#;
-        let got: serde_json::Value = serde_json::from_str(&parse_triage_output(ok).unwrap()).unwrap();
+        let got: serde_json::Value = serde_json::from_str(&parse_structured_output(ok).unwrap()).unwrap();
         assert_eq!(got["type"], "bug");
         let as_text = r#"{"result":"{\"type\":\"ux\"}"}"#;
-        assert_eq!(parse_triage_output(as_text).unwrap(), r#"{"type":"ux"}"#);
-        assert!(parse_triage_output(r#"{"is_error":true,"result":"Not logged in"}"#).unwrap_err().contains("Not logged in"));
-        assert!(parse_triage_output("nope").is_err());
-        assert!(serde_json::from_str::<serde_json::Value>(TRIAGE_SCHEMA).is_ok());
+        assert_eq!(parse_structured_output(as_text).unwrap(), r#"{"type":"ux"}"#);
+        assert!(parse_structured_output(r#"{"is_error":true,"result":"Not logged in"}"#).unwrap_err().contains("Not logged in"));
+        assert!(parse_structured_output("nope").is_err());
     }
 
     #[test]
@@ -1458,14 +1449,6 @@ mod tests {
         m.set_config(Config { agent_cmd: "true".into(), ..Config::default() });
         assert!(m.suggest_models(".", "x").unwrap_err().contains("stand-in"));
         assert!(serde_json::from_str::<serde_json::Value>(SUGGEST_SCHEMA).is_ok());
-    }
-
-    #[test]
-    fn triage_refuses_a_stand_in_agent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let m = Manager::new(tmp.path().to_path_buf(), String::new(), Box::new(|| {}));
-        m.set_config(Config { agent_cmd: "true".into(), ..Config::default() });
-        assert!(m.triage(".", "x").unwrap_err().contains("stand-in"));
     }
 
     #[test]

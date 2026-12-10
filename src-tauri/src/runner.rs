@@ -928,6 +928,120 @@ fn commit_in_ops(project: &Path, message: &str, edit: &impl Fn(&str) -> Result<S
     Err("main kept moving; backlog not updated".into())
 }
 
+/// What one board action changes: the new text of `backlog.md`, of
+/// `changelog.md` when the action touches it, and the commit message.
+#[derive(Debug, Clone)]
+pub struct FileEdit {
+    pub backlog: String,
+    pub changelog: Option<String>,
+    pub message: String,
+}
+
+/// A backlog commit that is on `main`; `pushed` says whether GitHub has it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Landed {
+    pub message: String,
+    pub pushed: bool,
+    /// Why it was not pushed.
+    pub push_error: Option<String>,
+}
+
+/// One backlog change as one commit on `main` (develop process section 5): only
+/// `backlog.md`, and `changelog.md` when the edit returns one, pushed at once.
+/// The project's check runs as the pre-commit hook; when it refuses, nothing is
+/// committed and the folder is untouched. A failed push keeps the commit.
+/// `edit` gets `backlog.md` and `changelog.md` as they are on `main`.
+pub fn backlog_action(project: &Path, edit: impl Fn(&str, &str) -> Result<FileEdit, String>) -> Result<Landed, String> {
+    let _ = sync_from_origin(project);
+    // The folder's own uncommitted edits would be swept into the commit or block the fast-forward.
+    if git(project, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default() == "refs/heads/main"
+        && !git(project, &["status", "--porcelain", "--", "backlog.md", "changelog.md"])?.is_empty()
+    {
+        return Err("backlog.md or changelog.md has uncommitted changes in the folder; commit or restore them first".into());
+    }
+    let message = with_repo_lock(project, || commit_files_in_ops(project, &edit))?;
+    let (pushed, push_error) = if !has_origin(project) {
+        (false, Some("this project has no remote named origin".to_string()))
+    } else {
+        match push(project) {
+            Ok(_) => (true, None),
+            Err(e) => (false, Some(e)),
+        }
+    };
+    Ok(Landed { message, pushed, push_error })
+}
+
+/// A pre-commit hook for the `_ops` worktree: the project's own hook skips a
+/// detached HEAD and looks for `check.mjs` beside the worktree, so this one runs
+/// the same check from where the Develop folder keeps it. `None` without a check.
+fn check_hook_dir(project: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(check) = project.parent().map(|p| p.join("check.mjs")).filter(|c| c.is_file()) else {
+        return Ok(None);
+    };
+    let common = git(project, &["rev-parse", "--git-common-dir"])?;
+    let common = if Path::new(&common).is_absolute() { PathBuf::from(common) } else { project.join(common) };
+    let dir = common.join("baton-hooks");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let q = |t: &str| format!("'{}'", t.replace('\'', "'\\''"));
+    let script = format!(
+        "#!/bin/sh\n# Written by Baton: the check of Develop/check.mjs before a backlog commit.\nPATH={}\nexport PATH\ntop=\"$(git rev-parse --show-toplevel)\"\nexec node {} --staged \"$top\"\n",
+        q(&login_path()),
+        q(&check.to_string_lossy()),
+    );
+    let hook = dir.join("pre-commit");
+    if fs::read_to_string(&hook).ok().as_deref() != Some(script.as_str()) {
+        fs::write(&hook, script).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(Some(dir))
+}
+
+/// The edit as one commit on `main`, with the hook, then published. Caller holds the repo lock.
+fn commit_files_in_ops(project: &Path, edit: &impl Fn(&str, &str) -> Result<FileEdit, String>) -> Result<String, String> {
+    let ops = ops_worktree(project)?;
+    let hooks = check_hook_dir(project)?;
+    for _ in 0..3 {
+        let old = git(project, &["rev-parse", "refs/heads/main"])?;
+        git(&ops, &["checkout", "--quiet", "--detach", &old])?;
+        git(&ops, &["reset", "--quiet", "--hard", &old])?;
+        let read = |name: &str| fs::read_to_string(ops.join(name)).map_err(|e| format!("{name}: {e}"));
+        let (backlog, changelog) = (read("backlog.md")?, read("changelog.md").unwrap_or_default());
+        let next = edit(&backlog, &changelog)?;
+        let mut files = vec!["backlog.md"];
+        fs::write(ops.join("backlog.md"), &next.backlog).map_err(|e| e.to_string())?;
+        if let Some(c) = &next.changelog {
+            fs::write(ops.join("changelog.md"), c).map_err(|e| e.to_string())?;
+            files.push("changelog.md");
+        }
+        let mut add = vec!["add", "--"];
+        add.extend(files.iter().copied());
+        git(&ops, &add)?;
+        let hooks_arg = hooks.as_ref().map(|h| format!("core.hooksPath={}", h.display()));
+        let mut args: Vec<&str> = Vec::new();
+        if let Some(h) = &hooks_arg {
+            args.extend(["-c", h.as_str()]);
+        }
+        args.extend(["commit", "--quiet", "-m", next.message.as_str()]);
+        if let Err(e) = git(&ops, &args) {
+            let _ = git(&ops, &["reset", "--quiet", "--hard", &old]);
+            return Err(e);
+        }
+        let commit = git(&ops, &["rev-parse", "HEAD"])?;
+        match publish(project, &old, &commit) {
+            Ok(()) => return Ok(next.message),
+            Err(PublishError::Moved) => continue,
+            Err(PublishError::Blocked(m)) => return Err(format!("your folder blocks the backlog update: {m}")),
+            Err(PublishError::Other(m)) => return Err(m),
+        }
+    }
+    Err("main kept moving; the backlog was not updated".into())
+}
+
 /// Builds the one run-log record of a run: the fields as the run learns them,
 /// and the time spent in each phase. Written exactly once, even on a panic.
 struct Recorder {

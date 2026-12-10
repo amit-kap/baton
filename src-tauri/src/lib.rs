@@ -2,6 +2,7 @@
 //! write `backlog.md` atomically, and tell the window when the files change.
 
 mod backfill;
+mod backlog_ops;
 mod bookkeeping;
 mod created;
 mod proposals;
@@ -384,20 +385,29 @@ pub fn write_if_unchanged(path: &Path, expected: &str, content: &str) -> Result<
     Ok(())
 }
 
-/// While a project runs, Baton owns its backlog: an edit becomes a commit on
-/// `main` (through the `_ops` worktree) instead of a change in the folder.
+/// Save an edit of an item's own text (title, body, type) as one commit on
+/// `main`, `message` being `Backlog: edit T12`, pushed at once.
 #[tauri::command]
-fn write_backlog(m: State<Arc<Manager>>, dir: String, expected: String, content: String) -> Result<(), String> {
-    if m.is_running(&dir) {
-        return runner::backlog_commit(Path::new(&dir), "Board edit (Baton)", |src| {
+async fn write_backlog(dir: String, expected: String, content: String, message: String) -> Result<runner::Landed, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        runner::backlog_action(Path::new(&dir), |src, _| {
             if src == expected {
-                Ok(content.clone())
+                Ok(runner::FileEdit { backlog: content.clone(), changelog: None, message: message.clone() })
             } else {
-                Err("conflict: backlog.md on main changed".into())
+                Err("conflict: backlog.md changed on disk".into())
             }
-        });
-    }
-    write_if_unchanged(&PathBuf::from(dir).join("backlog.md"), &expected, &content)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// An Inbox action (add, open, park, drop, answer): one `Backlog: <action> T12` commit, pushed.
+#[tauri::command]
+async fn board_action(dir: String, action: backlog_ops::Action) -> Result<runner::Landed, String> {
+    tauri::async_runtime::spawn_blocking(move || backlog_ops::run(Path::new(&dir), &action))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -421,8 +431,9 @@ fn runner_stop(m: State<Arc<Manager>>, dir: String) {
 }
 
 #[tauri::command]
-fn runner_answer(m: State<Arc<Manager>>, dir: String, id: String, answer: String) -> Result<(), String> {
-    m.answer(&dir, &id, &answer)
+async fn runner_answer(m: State<'_, Arc<Manager>>, dir: String, id: String, answer: String) -> Result<runner::Landed, String> {
+    let m = m.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || m.answer(&dir, &id, &answer)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -435,13 +446,6 @@ fn runner_set_config(m: State<Arc<Manager>>, config: Config) {
 async fn runner_refresh_usage(m: State<'_, Arc<Manager>>) -> Result<(), String> {
     let m = m.inner().clone();
     tauri::async_runtime::spawn_blocking(move || m.poll_usage()).await.map_err(|e| e.to_string())?
-}
-
-/// Triage a raw Inbox line with one tool-less model call; off the main thread.
-#[tauri::command]
-async fn triage(m: State<'_, Arc<Manager>>, dir: String, prompt: String) -> Result<String, String> {
-    let m = m.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || m.triage(&dir, &prompt)).await.map_err(|e| e.to_string())?
 }
 
 /// Propose a model and effort per card with one tool-less model call; off the main thread.
@@ -637,7 +641,7 @@ pub fn run() {
             runner_answer,
             runner_set_config,
             runner_refresh_usage,
-            triage,
+            board_action,
             suggest_models,
             card_models,
             get_ratings,

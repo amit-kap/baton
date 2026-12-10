@@ -13,7 +13,6 @@ import {
   parseBacklog,
   parseChangelog,
   parseSuggestions,
-  parseTriage,
   repairSetting,
   saveCard,
   setType,
@@ -24,8 +23,6 @@ import {
   MODEL_RULE,
   TYPES,
   unsetCards,
-  triageCard,
-  triagePrompt,
   waiting,
   type ColumnId,
   type NewItem,
@@ -397,7 +394,7 @@ describe("IDs", () => {
   });
 });
 
-describe("delete, type and triage", () => {
+describe("delete and type", () => {
   it("deletes a card with its body and nothing else", () => {
     const src = "## Open items\n\n- **T1** `feat` one\n  step a\n- **T2** `bug` two\n\n## Parked\n";
     expect(deleteCard(src, byId(src, "T1"))).toBe("## Open items\n\n- **T2** `bug` two\n\n## Parked\n");
@@ -424,59 +421,9 @@ describe("delete, type and triage", () => {
     expect([...TYPES]).toEqual(["bug", "feat", "ux", "chore"]);
   });
 
-  it("triages an Inbox item to the end of a milestone, as an item of the new shape", () => {
-    const note = byId(records, "T19");
-    const out = triageCard(records, note, { id: "T25", type: "bug", group: "M1 v1", text: "Fix tonearm edge drop" });
-    expect(ids(out, "inbox")).toEqual(["T18", "T20"]);
-    expect(ids(out, "open").at(-1)).toBe("T25");
-    expect(byId(out, "T25")).toMatchObject({ group: "M1 v1", column: "open", raw: "- **T25** `bug` Fix tonearm edge drop" });
-    expect(byId(out, "T25").body).toContain("Done when: ");
-    expect(layoutGaps(out)).toEqual([]);
-  });
-
-  it("triages before a card in the same milestone, and ignores one from another", () => {
-    const note = byId(doctors, "T22");
-    // T22 is not in the Inbox: refused.
-    expect(() => triageCard(doctors, note, { id: "T40", type: "ux", group: null, text: "x" })).toThrow();
-    const rec = byId(records, "T18");
-    const out = triageCard(records, rec, { id: "T25", type: "ux", group: "M1 v1", text: "x y z" }, byId(records, "T4"));
-    expect(ids(out, "open").slice(0, 3)).toEqual(["T2", "T3", "T25"]);
-  });
-
-  it("writes the triaged body as indented lines in place of the note's own", () => {
-    const src = "# Backlog\n\n## Inbox\n- **T1** `feat` rough idea\n  detail\n\n## Open items\n- **T2** `bug` a b c\n  x\n  Done when: y.\n";
-    const out = triageCard(src, byId(src, "T1"), { id: "T3", type: "feat", group: null, text: "Rough idea", body: "Do it.\n\nWhy: detail.\nDone when: done." });
-    expect(out).toBe("# Backlog\n\n## Inbox\n\n## Open items\n- **T2** `bug` a b c\n  x\n  Done when: y.\n- **T3** `feat` Rough idea\n  Do it.\n  Why: detail.\n  Done when: done.\n");
-  });
 });
 
-describe("triage prompt", () => {
-  it("lists the milestones, items and recent work", () => {
-    const p = triagePrompt(parseBacklog(records), recordsLog, "make it faster");
-    expect(p).toContain("Inbox note: make it faster");
-    expect(p).toContain("3 to 8 words");
-    expect(p).toContain("- M1 v1\n  - T2:");
-    expect(p).toContain("Recently done:\n  - T1:");
-    expect(p).not.toContain("**T2**");
-    for (const l of p.split("\n").filter((l) => l.startsWith("  - T2"))) expect(l.length).toBeLessThan(100);
-  });
-
-  it("says so when Open has no milestones", () => {
-    const p = triagePrompt(parseBacklog(duet), null, "x");
-    expect(p).toContain("no groups, so group is null");
-    expect(p).not.toContain("Recently done");
-  });
-
-  it("reads and repairs the answer", () => {
-    const ok = parseTriage('{"type":"ux","group":"M1 v1","text":" a\\nb ","duplicateOf":"T2"}', ["M1 v1", "M2 x"]);
-    expect(ok).toEqual({ type: "ux", group: "M1 v1", model: "sonnet", effort: "medium", text: "a b", body: "", duplicateOf: "T2" });
-    const bad = parseTriage('{"type":"ax","group":"Elsewhere","text":"t","duplicateOf":"hello"}', ["M1 v1"]);
-    expect(bad).toEqual({ type: "feat", group: "M1 v1", model: "sonnet", effort: "medium", text: "t", body: "", duplicateOf: null });
-    const titled = parseTriage('{"type":"ux","group":null,"title":" Short\\ntitle ","body":"  one\\n\\n two ","duplicateOf":null}', []);
-    expect(titled).toMatchObject({ text: "Short title", body: "one\ntwo" });
-    expect(parseTriage('{"type":"bug","group":"M1 v1","text":"t","duplicateOf":null}', []).group).toBeNull();
-  });
-
+describe("card body", () => {
   it("escapes a body line that would open a code fence", () => {
     const src = "## Open items\n\n- **T1** `feat` One\n- **T2** `feat` Two\n";
     const b = parseBacklog(src);
@@ -488,12 +435,11 @@ describe("triage prompt", () => {
 });
 
 describe("model and effort", () => {
-  it("reads the model and effort from triage and repairs them", () => {
-    const ok = parseTriage('{"type":"bug","group":null,"title":"t","duplicateOf":null,"model":"opus","effort":"high"}', []);
-    expect(ok).toMatchObject({ model: "opus", effort: "high" });
-    expect(parseTriage('{"type":"bug","title":"t","model":"gpt","effort":"max"}', [])).toMatchObject({ model: "sonnet", effort: "medium" });
+  it("repairs a model and effort that are out of range", () => {
+    expect(repairSetting("opus", "high")).toEqual({ model: "opus", effort: "high" });
+    expect(repairSetting("gpt", "max")).toEqual({ model: "sonnet", effort: "medium" });
     expect(repairSetting("haiku", undefined)).toEqual({ model: "haiku", effort: "medium" });
-    expect(triagePrompt(parseBacklog(records), recordsLog, "x")).toContain("haiku with low effort");
+    expect(suggestPrompt(unsetCards(parseBacklog(records), {}))).toContain("haiku with low effort");
   });
 
   it("finds a stored setting without regard to case and labels it", () => {
@@ -522,7 +468,6 @@ describe("model and effort", () => {
   it("tells the model never to suggest fable", () => {
     expect(MODEL_RULE).toContain("Never suggest fable: it is chosen by hand only.");
     expect(suggestPrompt([])).toContain("Never suggest fable");
-    expect(triagePrompt(parseBacklog(records), recordsLog, "x")).toContain("Never suggest fable");
   });
 
   it("adds the project's accepted rules to the Suggest prompt, naming the card's type", () => {
@@ -535,7 +480,7 @@ describe("model and effort", () => {
     expect(p).toContain("- T1: (bug) Crash on save");
     expect(p.indexOf(MODEL_RULE)).toBeLessThan(p.indexOf(line));
     expect(suggestPrompt(open)).not.toContain("This project's results");
-    const t = triagePrompt(parseBacklog(records), recordsLog, "x", [rule, { ...rule, itemType: "feat", from: "opus", to: "sonnet", runs: 6, failed: 0 }]);
+    const t = suggestPrompt(open, [rule, { ...rule, itemType: "feat", from: "opus", to: "sonnet", runs: 6, failed: 0 }]);
     expect(t).toContain(line);
     expect(t).toContain("for `feat` items use sonnet, not opus (all 6 runs on opus passed).");
   });

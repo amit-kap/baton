@@ -19,7 +19,7 @@ import { useProjectStats } from "./lib/useProjectStats";
 import { useRatings } from "./lib/useRatings";
 import { useRunner } from "./lib/useRunner";
 import { useBoard } from "./lib/useBoard";
-import { errorToast } from "./lib/notify";
+import { errorToast, pushNotice } from "./lib/notify";
 
 const STORAGE_KEY = "baton.project";
 const LAYOUT_KEY = "baton.layout";
@@ -91,7 +91,7 @@ export default function App() {
   const answer = async (id: string, text: string) => {
     if (!dir) return;
     try {
-      await runnerAnswer(dir, id, text);
+      pushNotice(await runnerAnswer(dir, id, text));
     } catch (e) {
       errorToast("Could not send the answer", e);
       throw e;
@@ -170,6 +170,7 @@ export default function App() {
                     backlog={board.backlog}
                     changelog={board.changelog}
                     apply={board.apply}
+                    act={board.act}
                     dir={dir ?? ""}
                     onStopNow={() => dir && runnerStop(dir).catch((e) => errorToast("Could not stop", e))}
                     running={runState?.running}

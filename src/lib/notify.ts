@@ -40,3 +40,9 @@ export function errorToast(title: string, error?: unknown): void {
     },
   });
 }
+
+/** Says so when a backlog commit is on `main` but not on GitHub yet; quiet otherwise. */
+export function pushNotice(landed: { message: string; pushed: boolean; pushError: string | null }): void {
+  if (landed.pushed) return;
+  errorToast(`${landed.message}: not pushed`, landed.pushError ?? undefined);
+}

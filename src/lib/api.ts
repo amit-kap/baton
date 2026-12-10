@@ -49,9 +49,27 @@ export const removeProject = (path: string) => invoke<void>("remove_project", { 
 export const restoreProject = (path: string) => invoke<void>("restore_project", { path });
 export const hiddenProjects = () => invoke<HiddenProject[]>("hidden_projects");
 export const readBoard = (dir: string) => invoke<BoardFiles>("read_board", { dir });
-/** Fails with "conflict: …" if backlog.md no longer holds `expected`. */
-export const writeBacklog = (dir: string, expected: string, content: string) =>
-  invoke<void>("write_backlog", { dir, expected, content });
+/** One backlog change that is on `main`; `pushed` is false when GitHub does not have it yet. */
+export interface Landed {
+  message: string;
+  pushed: boolean;
+  pushError: string | null;
+}
+
+/** The Inbox actions: each is one `Backlog: <action> T12` commit on `main`, pushed at once. */
+export type BoardAction =
+  | { kind: "add"; itemType: string; title: string; body: string; doneWhen: string }
+  | { kind: "open"; id: string }
+  | { kind: "openIn"; id: string; milestone: string }
+  | { kind: "park"; id: string }
+  | { kind: "drop"; id: string; reason: string }
+  | { kind: "answer"; id: string; answer: string };
+
+/** Commits one backlog action. Fails with the check's own words when the layout refuses it. */
+export const boardAction = (dir: string, action: BoardAction) => invoke<Landed>("board_action", { dir, action });
+/** Saves an edit of an item's own text as the commit `message` (`Backlog: edit T12`). Fails with "conflict: …" if backlog.md no longer holds `expected`. */
+export const writeBacklog = (dir: string, expected: string, content: string, message: string) =>
+  invoke<Landed>("write_backlog", { dir, expected, content, message });
 export const watchProject = (dir: string) => invoke<void>("watch_project", { dir });
 export const onBoardChanged = (fn: (dir: string) => void): Promise<UnlistenFn> =>
   listen<string>("board-changed", (e) => fn(e.payload));
@@ -114,7 +132,7 @@ export const runnerSnapshot = (projects: string[]) => invoke<Snapshot>("runner_s
 export const runnerStart = (dir: string) => invoke<void>("runner_start", { dir });
 export const runnerPause = (dir: string) => invoke<void>("runner_pause", { dir });
 export const runnerStop = (dir: string) => invoke<void>("runner_stop", { dir });
-export const runnerAnswer = (dir: string, id: string, answer: string) => invoke<void>("runner_answer", { dir, id, answer });
+export const runnerAnswer = (dir: string, id: string, answer: string) => invoke<Landed>("runner_answer", { dir, id, answer });
 export const runnerSetConfig = (config: Config) => invoke<void>("runner_set_config", { config });
 export const runnerSetMaxItems = (dir: string, maxItems: number) => invoke<void>("runner_set_max_items", { dir, maxItems });
 export const runnerRefreshUsage = () => invoke<void>("runner_refresh_usage");
@@ -122,9 +140,6 @@ export const openPath = (path: string) => invoke<void>("open_path", { path });
 /** Shows a file or folder selected in Finder. */
 export const revealPath = (path: string) => invoke<void>("reveal_path", { path });
 export const onRunnerChanged = (fn: () => void): Promise<UnlistenFn> => listen("runner-changed", () => fn());
-
-/** One tool-less model call: the answer as a JSON string. */
-export const triage = (dir: string, prompt: string) => invoke<string>("triage", { dir, prompt });
 
 /** One tool-less model call proposing a model and effort per card: the answer as a JSON string. */
 export const suggestModels = (dir: string, prompt: string) => invoke<string>("suggest_models", { dir, prompt });

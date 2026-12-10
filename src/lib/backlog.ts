@@ -451,42 +451,10 @@ export function nextId(backlogSrc: string, changelogSrc: string | null): string 
   return `T${max + 1}`;
 }
 
-export interface Triaged {
-  id: string;
-  type: string;
-  group: string | null;
-  /** The title: about 3 to 8 words, one line. */
-  text: string;
-  /** The body, written as indented lines under the title. Empty keeps the note's own lines. */
-  body?: string;
-}
-
-/**
- * Turn an Inbox note into an item in Open: `- **ID** \`type\` title` and its body, at
- * the end of its milestone, or before `before` when that card is in the same one.
- * T8 removes the triage this serves.
- */
-export function triageCard(src: string, card: Card, t: Triaged, before: Card | null = null): string {
-  const b = parseBacklog(src);
-  if (b.lines[card.line] !== card.raw || card.column !== "inbox") throw new Error("stale card");
-  const text = oneLine(t.text);
-  if (!text) return src;
-  const body = t.body?.trim() ? bodyLines(t.body) : card.extra.filter((l) => l.trim() !== "");
-  const item = [`- **${t.id}** \`${t.type}\` ${text}`, ...body];
-  const anchor = before && before.column === "open" && before.group === t.group ? before : null;
-  return spliceMove(b, card, item, { column: "open", group: t.group, before: anchor });
-}
-
 /** Whether the item's last `Question:` line has no `Answer:` after it: it is not built until Amit answers. */
 export function waiting(card: Pick<Card, "extra">): boolean {
   const at = (re: RegExp) => card.extra.reduce((n, l, i) => (re.test(l.trim()) ? i : n), -1);
   return at(/^Question:/) > at(/^Answer:/);
-}
-
-/** The `**Types:**` line of a backlog, if it has one. */
-export function typesLine(board: Board): string | null {
-  const line = board.lines.find((l) => /\*\*Types:?\*\*/.test(l));
-  return line ? line.replace(/^[-*+]\s+/, "").trim() : null;
 }
 
 // ----- model and effort per card -----
@@ -509,7 +477,7 @@ export interface CardSetting {
 
 export type CardSettings = Record<string, CardSetting>;
 
-/** How to pick a model and effort; used by triage and by Suggest models. The Fable sentence: AMIT SAYS 2026-12-06. */
+/** How to pick a model and effort; used by Suggest models. The Fable sentence: AMIT SAYS 2026-12-06. */
 export const MODEL_RULE =
   "easy work (a typo, rename, copy change, small style tweak, a single file) is haiku with low effort; a standard bounded feature or fix is sonnet with medium effort; hard work (security, migrations, concurrency, architecture, changes across the whole code) is opus with high effort. Never suggest fable: it is chosen by hand only.";
 
@@ -602,65 +570,6 @@ const brief = (s: string, n = 80) => {
   const t = s.replace(/\*\*|`/g, "").replace(/\s+/g, " ").trim();
   return t.length > n ? t.slice(0, n) + "..." : t;
 };
-
-/** The prompt that asks the model to turn one raw Inbox line into an item. */
-export function triagePrompt(board: Board, changelogSrc: string | null, note: string, rules: AcceptedRule[] = []): string {
-  const open = board.sections.find((s) => s.column === "open");
-  const itemLine = (c: Card) => `  - ${c.id ?? "(no ID)"}: ${brief(c.text)}`;
-  const parts: string[] = [
-    "Turn this raw Inbox note from a project backlog into one backlog item: pick its type, pick its group, write a short title and a body, and flag it if it duplicates an existing item.",
-    "title is a plain title of about 3 to 8 words on one line, without the ID or type. body says what to do and why in plain words, keeping every detail from the note: one to four short lines separated by newlines, no blank lines.",
-    `Inbox note: ${note.trim()}`,
-  ];
-  const types = typesLine(board);
-  if (types) parts.push(types);
-  if (open?.groups.length) {
-    parts.push("Groups (use one of these names exactly) and their items:");
-    for (const g of open.groups) {
-      parts.push(`- ${g.title}`);
-      parts.push(...board.cards.filter((c) => c.column === "open" && c.group === g.title).map(itemLine));
-    }
-  } else {
-    parts.push("Open items (no groups, so group is null):");
-    parts.push(...board.cards.filter((c) => c.column === "open").map(itemLine));
-  }
-  const done = changelogSrc ? parseChangelog(changelogSrc, 8) : [];
-  if (done.length) {
-    parts.push("Recently done:");
-    parts.push(...done.map((d) => `  - ${d.id ?? d.title ?? d.type ?? "done"}: ${brief(d.text)}`));
-  }
-  parts.push(
-    "duplicateOf is the ID of an existing item this repeats, or null.",
-    `model and effort: ${ruleText(rules)}`,
-  );
-  return parts.join("\n");
-}
-
-export interface TriageResult {
-  type: string;
-  group: string | null;
-  model: Model;
-  effort: Effort;
-  /** The title. */
-  text: string;
-  body: string;
-  duplicateOf: string | null;
-}
-
-/** Read the model's answer, repairing anything out of range. */
-export function parseTriage(json: string, groups: string[]): TriageResult {
-  const v = JSON.parse(json) as Partial<TriageResult> & { title?: string };
-  const type = TYPES.includes(v.type as (typeof TYPES)[number]) ? (v.type as string) : "feat";
-  const group = groups.length ? (groups.includes(v.group ?? "") ? (v.group as string) : groups[0]) : null;
-  const dup = typeof v.duplicateOf === "string" && isId(v.duplicateOf) ? v.duplicateOf : null;
-  const body = String(v.body ?? "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .join("\n");
-  const { model, effort } = repairSetting(v.model, v.effort);
-  return { type, group, model, effort, text: oneLine(String(v.title ?? v.text ?? "")), body, duplicateOf: dup };
-}
 
 /** `## Unreleased` or `## 1.0 (2026-12-20)`: the text after `## `. */
 const HEADING = /^## +(.+?)\s*$/;

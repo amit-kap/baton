@@ -6,9 +6,6 @@
 
 ### M1 v1
 Goal: I can see each project in `Develop/` as a board, press Start, and agents build its open items as `../AGENTS.md` says, while my Claude usage limits stay visible.
-- **T8** `feat` Inbox actions as Backlog commits
-  Add note, Open, Open in a milestone, Park, Drop and Answer each make one `Backlog: <action> T12` commit, pushed at once; Drop also writes the `dropped` line. The AI triage of raw notes goes.
-  Done when: each action makes its commit on `main`, the check passes and it is pushed.
 - **T9** `feat` Runner follows the run procedure
   Take the first open item with no open question (items with no milestone first, only T1 until it lands), one at a time per project. Land it as one `T9 bug: Title` commit with the backlog and changelog edits; after three failed rounds push `item/T9` and write the question. Never use `--no-verify`; stop when `main` is not clean and level. End each run with the report.
   Done when: a fixture run lands one item as one commit that passes the check, and a failing item leaves a pushed `item/T` branch and a question.
