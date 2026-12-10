@@ -148,12 +148,12 @@ pub fn classify(id: &str, after_backlog: &str, changelog: &str) -> (&'static str
     }
 }
 
-/// The last `- Answer:` line that comes after the last `- Question:` line ("" if none).
+/// The last `Answer:` line that comes after the last `Question:` line ("" if none).
 fn last_answer(item: &bookkeeping::Item) -> String {
     let t = |l: &String| l.trim().to_string();
-    let q = item.extra.iter().rposition(|l| t(l).starts_with("- Question:"));
+    let q = item.extra.iter().rposition(|l| t(l).starts_with("Question:"));
     let from = q.map(|i| i + 1).unwrap_or(0);
-    item.extra[from..].iter().rev().find_map(|l| t(l).strip_prefix("- Answer:").map(|a| a.trim().to_string())).unwrap_or_default()
+    item.extra[from..].iter().rev().find_map(|l| t(l).strip_prefix("Answer:").map(|a| a.trim().to_string())).unwrap_or_default()
 }
 
 /// A change in Needs input between two versions of the backlog.
@@ -200,8 +200,8 @@ pub fn reconcile(open: &[Ask], after: &str, changelog: &str) -> Vec<(Ask, &'stat
 mod tests {
     use super::*;
 
-    const NEEDS: &str = "## Open items\n- [ ] **A2** two\n\n## Needs input\n- [ ] **A1** `feat` one\n  - Question: Red or blue?\n\n## Parked\n";
-    const LOG: &str = "# Changelog\n\n- **B1** `fix` Fixed it. abc1234\n- **B2** `feat` Dropped: not wanted.\n";
+    const NEEDS: &str = "## Open items\n- **T2** two\n- **T1** `feat` one\n  Question: Red or blue?\n\n## Parked\n";
+    const LOG: &str = "# Changelog\n\n- **T11** `fix` Fixed it. abc1234\n- **T12** `feat` Dropped: not wanted.\n";
 
     fn ask(item: &str, at: i64) -> Ask {
         Ask { v: runlog::V, project: "demo".into(), at, item: item.into(), cause: "agent_question".into(), question: "q".into(), ..Default::default() }
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn lines_round_trip_and_skip_bad_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let a = AskLine::Ask(Ask { options: vec!["Red".into(), "Blue".into()], run_id: Some("r1".into()), ..ask("A1", 5) });
-        let r = AskLine::Resolved(resolved("A1", 9));
+        let a = AskLine::Ask(Ask { options: vec!["Red".into(), "Blue".into()], run_id: Some("r1".into()), ..ask("T1", 5) });
+        let r = AskLine::Resolved(resolved("T1", 9));
         append(dir.path(), &a);
         append(dir.path(), &r);
         assert_eq!(read(dir.path()), vec![a, r]);
@@ -228,23 +228,23 @@ mod tests {
     #[test]
     fn open_asks_drop_resolved_and_superseded() {
         let lines = vec![
-            AskLine::Ask(ask("A1", 1)),
-            AskLine::Resolved(resolved("a1", 2)),
-            AskLine::Ask(ask("A2", 3)),
-            AskLine::Ask(Ask { question: "newer".into(), ..ask("a2", 4) }),
-            AskLine::Ask(ask("A3", 5)),
-            AskLine::Ask(Ask { project: "other".into(), ..ask("A4", 6) }),
+            AskLine::Ask(ask("T1", 1)),
+            AskLine::Resolved(resolved("t1", 2)),
+            AskLine::Ask(ask("T2", 3)),
+            AskLine::Ask(Ask { question: "newer".into(), ..ask("t2", 4) }),
+            AskLine::Ask(ask("T3", 5)),
+            AskLine::Ask(Ask { project: "other".into(), ..ask("T4", 6) }),
         ];
         let open = open_asks(&lines, "demo");
         let got: Vec<(&str, &str)> = open.iter().map(|a| (a.item.as_str(), a.question.as_str())).collect();
-        assert_eq!(got, vec![("a2", "newer"), ("A3", "q")]);
+        assert_eq!(got, vec![("t2", "newer"), ("T3", "q")]);
     }
 
     #[test]
     fn resolve_line_fills_the_wait() {
-        let r = resolve_line("demo", "A1", "parked", "", Some(&ask("A1", 100)), 160);
+        let r = resolve_line("demo", "T1", "parked", "", Some(&ask("T1", 100)), 160);
         assert_eq!((r.ask_at, r.wait_secs), (Some(100), Some(60)));
-        let r = resolve_line("demo", "A1", "parked", "", None, 160);
+        let r = resolve_line("demo", "T1", "parked", "", None, 160);
         assert_eq!((r.ask_at, r.wait_secs), (None, None));
     }
 
@@ -269,63 +269,63 @@ mod tests {
 
     #[test]
     fn edited_by_hand_takes_the_answer_after_the_last_question() {
-        let after = "## Open items\n- [ ] **A1** one\n  - Answer: old\n  - Question: q2\n  - Answer: Green\n";
-        assert_eq!(classify("A1", after, ""), ("edited_by_hand", "Green".to_string()));
-        let none = "## Open items\n- [ ] **A1** one\n  - Question: q2\n";
-        assert_eq!(classify("a1", none, ""), ("edited_by_hand", String::new()));
-        let stale = "## Open items\n- [ ] **A1** one\n  - Answer: old\n  - Question: q2\n";
-        assert_eq!(classify("A1", stale, "").1, "");
+        let after = "## Open items\n- **T1** one\n  Answer: old\n  Question: q2\n  Answer: Green\n";
+        assert_eq!(classify("T1", after, ""), ("edited_by_hand", "Green".to_string()));
+        let none = "## Open items\n- **T1** one\n  Question: q2\n";
+        assert_eq!(classify("t1", none, ""), ("edited_by_hand", String::new()));
+        let stale = "## Open items\n- **T1** one\n  Answer: old\n  Question: q2\n";
+        assert_eq!(classify("T1", stale, "").1, "");
     }
 
     #[test]
     fn parked_is_parked() {
-        let after = "## Open items\n\n## Parked\n- [ ] **A1** one\n";
-        assert_eq!(classify("A1", after, ""), ("parked", String::new()));
+        let after = "## Open items\n\n## Parked\n- **T1** one\n";
+        assert_eq!(classify("T1", after, ""), ("parked", String::new()));
     }
 
     #[test]
     fn done_by_hand_is_in_the_changelog() {
-        assert_eq!(classify("B1", "## Open items\n", LOG), ("done_by_hand", String::new()));
-        assert_eq!(classify("b1", "## Open items\n", LOG).0, "done_by_hand");
+        assert_eq!(classify("T11", "## Open items\n", LOG), ("done_by_hand", String::new()));
+        assert_eq!(classify("t11", "## Open items\n", LOG).0, "done_by_hand");
     }
 
     #[test]
     fn obsolete_is_dropped_in_the_changelog() {
-        assert_eq!(classify("B2", "## Open items\n", LOG), ("obsolete", String::new()));
-        let log = "- **B3** not built: replaced by B1\n";
-        assert_eq!(classify("B3", "", log).0, "obsolete");
+        assert_eq!(classify("T12", "## Open items\n", LOG), ("obsolete", String::new()));
+        let log = "- **T13** not built: replaced by T11\n";
+        assert_eq!(classify("T13", "", log).0, "obsolete");
     }
 
     #[test]
     fn removed_by_hand_is_gone_everywhere() {
-        assert_eq!(classify("Z9", "## Open items\n", LOG), ("removed_by_hand", String::new()));
+        assert_eq!(classify("T99", "## Open items\n", LOG), ("removed_by_hand", String::new()));
         // Only a top-level bullet counts.
-        assert_eq!(classify("B1", "", "  - **B1** nested\n").0, "removed_by_hand");
+        assert_eq!(classify("T11", "", "  - **T11** nested\n").0, "removed_by_hand");
     }
 
     #[test]
     fn diff_finds_one_ask_and_one_resolution() {
-        let after = "## Open items\n- [ ] **A1** `feat` one\n  - Answer: Blue\n\n## Needs input\n- [ ] **A2** two\n  - Question: Which?\n\n## Parked\n";
+        let after = "## Open items\n- **T1** `feat` one\n  Question: Red or blue?\n  Answer: Blue\n- **T2** two\n  Question: Which?\n\n## Parked\n";
         let changes = diff(NEEDS, after, "");
         assert_eq!(
             changes,
             vec![
-                Change::Ask { item: "A2".into(), question: "Which?".into() },
-                Change::Resolved { item: "A1".into(), how: "edited_by_hand", answer: "Blue".into() },
+                Change::Ask { item: "T2".into(), question: "Which?".into() },
+                Change::Resolved { item: "T1".into(), how: "edited_by_hand", answer: "Blue".into() },
             ]
         );
         assert!(diff(NEEDS, NEEDS, "").is_empty());
         let asked_again = NEEDS.replace("Red or blue?", "Green?");
-        assert_eq!(diff(NEEDS, &asked_again, ""), vec![Change::Ask { item: "A1".into(), question: "Green?".into() }]);
+        assert_eq!(diff(NEEDS, &asked_again, ""), vec![Change::Ask { item: "T1".into(), question: "Green?".into() }]);
     }
 
     #[test]
     fn reconcile_leaves_items_still_waiting() {
-        let open = vec![ask("A1", 1), ask("A2", 2)];
-        // A1 is still in Needs input; A2 left for Parked.
-        let after = "## Needs input\n- [ ] **A1** one\n  - Question: q\n\n## Parked\n- [ ] **A2** two\n";
+        let open = vec![ask("T1", 1), ask("T2", 2)];
+        // T1 is still in Needs input; T2 left for Parked.
+        let after = "## Open items\n- **T1** one\n  Question: q\n\n## Parked\n- **T2** two\n";
         let got = reconcile(&open, after, "");
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].0.item.as_str(), got[0].1), ("A2", "parked"));
+        assert_eq!((got[0].0.item.as_str(), got[0].1), ("T2", "parked"));
     }
 }

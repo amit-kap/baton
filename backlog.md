@@ -6,9 +6,6 @@
 
 ### M1 v1
 Goal: I can see each project in `Develop/` as a board, press Start, and agents build its open items as `../AGENTS.md` says, while my Claude usage limits stay visible.
-- **T6** `feat` Parse and write the new backlog
-  Read and write the three sections, `- **T12**` items with their body and `Done when:`, `### M<n>` headings with `Goal:`, and the changelog's `## Unreleased` and version headings with `dropped` lines. New IDs are `T` plus one more than the highest in both files.
-  Done when: every project's backlog shows without loss, and a backlog Baton writes passes `node ../check.mjs`.
 - **T7** `feat` Questions stay on the item
   An item that needs Amit keeps its place and gets `Question:`; his reply is written as `Answer:` under it. The Needs you column shows items whose last question has no answer, and Running comes from the runner, not from the file.
   Done when: answering in the app writes `Answer:` on the item, and the item can run again without moving.

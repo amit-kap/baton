@@ -12,8 +12,8 @@ struct Fixture {
     settings: Settings,
 }
 
-const BACKLOG: &str = "# Demo: backlog\n\n## Inbox\n\n## Open items\n\n### Work\n\n- [ ] **D1** `feat` Write hello.txt.\n- [ ] **D2** `bug` Second item.\n\n## Parked\n\n- later\n";
-const CHANGELOG: &str = "# Changelog\n\n- **D0** `feat` First thing.\n";
+const BACKLOG: &str = "# Demo: backlog\n\n## Inbox\n\n## Open items\n\n### Work\n\n- **T1** `feat` Write hello.txt.\n- **T2** `bug` Second item.\n\n## Parked\n\n- later\n";
+const CHANGELOG: &str = "# Changelog\n\n- **T10** `feat` First thing.\n";
 const CONCEPT: &str = "---\nname: Demo\nstatus: develop\nversion: 1.0 (build 1)\nopen: 2\nupdated: 2026-01-01\n---\n\n# Demo\n";
 
 fn sh(dir: &Path, cmd: &str) {
@@ -139,35 +139,35 @@ fn main_file(f: &Fixture, name: &str) -> String {
 #[test]
 fn done_merges_one_commit_with_bookkeeping_and_pushes() {
     let f = fixture(Some("test -f hello.txt"), agent("echo hi > hello.txt", &verdict_line("done", "Added hello.txt.", "")));
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     let Outcome::Done { pushed, push_error, .. } = out else { panic!("{out:?}") };
     assert!(pushed, "{push_error:?}");
     // The user's folder was fast-forwarded: the file is there.
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "hi\n");
     let subject = git(&f.project, &["log", "-1", "--format=%s%n%b", "main~1"]).unwrap();
-    assert!(subject.starts_with("D1: Added hello.txt."), "{subject}");
-    assert!(subject.contains("Baton-Item: D1"));
+    assert!(subject.starts_with("T1: Added hello.txt."), "{subject}");
+    assert!(subject.contains("Baton-Item: T1"));
     // The work commit, then the bookkeeping commit.
     assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "3");
     let work = git(&f.project, &["rev-parse", "--short", "main~1"]).unwrap();
     assert_eq!(git(&f.project, &["diff", "--name-only", "main~1", "main"]).unwrap(), "backlog.md\nchangelog.md\nconcept.md");
     let backlog = main_file(&f, "backlog.md");
-    assert!(!backlog.contains("**D1**"));
-    assert_eq!(backlog, BACKLOG.replace("- [ ] **D1** `feat` Write hello.txt.\n", ""));
-    assert!(main_file(&f, "changelog.md").contains(&format!("- **D1** `feat` Write hello.txt. {work}\n\n- **D0**")));
-    assert!(main_file(&f, "changelog.md").contains("## Unreleased\n\n- **D1**"));
+    assert!(!backlog.contains("**T1**"));
+    assert_eq!(backlog, BACKLOG.replace("- **T1** `feat` Write hello.txt.\n", ""));
+    assert!(main_file(&f, "changelog.md").contains(&format!("- **T1** `feat` Write hello.txt. {work}\n\n- **T10**")));
+    assert!(main_file(&f, "changelog.md").contains("## Unreleased\n\n- **T1**"));
     assert!(main_file(&f, "concept.md").contains("open: 1\n"));
     assert!(main_file(&f, "concept.md").contains("version: 1.0\n"), "a stored build number is cleaned out");
     assert!(!main_file(&f, "concept.md").contains("build"));
     assert!(main_file(&f, "concept.md").contains(&format!("updated: {}\n", today())));
-    assert!(landed(&f.project, "D1"));
+    assert!(landed(&f.project, "T1"));
     // Pushed, and cleaned up.
     let remote = git(&f.origin, &["rev-parse", "main"]).unwrap();
     assert_eq!(remote, git(&f.project, &["rev-parse", "main"]).unwrap());
-    assert!(!branch_exists(&f.project, "baton/d1"));
-    assert!(!worktree_root(&f.project).join("d1").exists());
+    assert!(!branch_exists(&f.project, "baton/t1"));
+    assert!(!worktree_root(&f.project).join("t1").exists());
     // The run log: one full line.
-    let rec = one_run(&f, "D1", "done", "done");
+    let rec = one_run(&f, "T1", "done", "done");
     assert_eq!(rec.usage_start, pct());
     for phase in ["agent", "verify", "publish"] {
         assert!(rec.phase_ms.contains_key(phase), "{phase}: {:?}", rec.phase_ms);
@@ -187,19 +187,19 @@ fn needs_input_parks_the_branch_and_asks_in_the_backlog() {
     let verdict = serde_json::json!({"type":"result","subtype":"success","is_error":false,
         "structured_output":{"status":"needs_input","summary":"","question":"Which colour?","options":["Red","Blue"]}});
     let f = fixture(Some("true"), agent("echo draft > draft.txt", &verdict.to_string()));
-    let out = run(&f, "D2").unwrap();
+    let out = run(&f, "T2").unwrap();
     let asked = "Which colour? Options: Red / Blue.";
     assert_eq!(out, Outcome::NeedsInput { question: asked.into() });
-    let rec = one_run(&f, "D2", "needs_input", "agent_asked");
+    let rec = one_run(&f, "T2", "needs_input", "agent_asked");
     assert_eq!((rec.detail.as_str(), rec.verdict.as_deref()), (asked, Some("needs_input")));
-    let ask = one_ask(&f, "D2", "agent_question");
+    let ask = one_ask(&f, "T2", "agent_question");
     assert_eq!((ask.question.as_str(), ask.options.as_slice()), (asked, ["Red".to_string(), "Blue".to_string()].as_slice()));
     let backlog = main_file(&f, "backlog.md");
-    assert!(backlog.contains(&format!("## Needs input\n\n- [ ] **D2** `bug` Second item.\n  - Question: {asked}\n\n## Parked")), "{backlog}");
+    assert!(backlog.contains(&format!("- **T2** `bug` Second item.\n  Question: {asked}\n\n## Parked")), "{backlog}");
     assert!(main_file(&f, "concept.md").contains("version: 1.0\n"), "a stored build number is cleaned out");
-    assert!(branch_exists(&f.project, "baton/d2"));
-    assert!(git(&f.project, &["show", "baton/d2:draft.txt"]).is_ok(), "WIP kept on the branch");
-    assert!(!worktree_root(&f.project).join("d2").exists());
+    assert!(branch_exists(&f.project, "baton/t2"));
+    assert!(git(&f.project, &["show", "baton/t2:draft.txt"]).is_ok(), "WIP kept on the branch");
+    assert!(!worktree_root(&f.project).join("t2").exists());
     // The user's folder follows main.
     assert_eq!(fs::read_to_string(f.project.join("backlog.md")).unwrap(), backlog);
 }
@@ -207,21 +207,21 @@ fn needs_input_parks_the_branch_and_asks_in_the_backlog() {
 #[test]
 fn a_question_with_no_work_drops_the_branch() {
     let f = fixture(Some("true"), agent("true", &verdict_line("needs_input", "", "Which colour?")));
-    let out = run(&f, "D2").unwrap();
+    let out = run(&f, "T2").unwrap();
     assert!(matches!(out, Outcome::NeedsInput { .. }), "{out:?}");
-    assert!(!branch_exists(&f.project, "baton/d2"), "nothing to keep, so the next start begins from main");
+    assert!(!branch_exists(&f.project, "baton/t2"), "nothing to keep, so the next start begins from main");
 }
 
 #[test]
 fn a_parked_branch_picks_up_newer_main() {
-    // First run parks D2 with a draft, on the main of that moment.
+    // First run parks T2 with a draft, on the main of that moment.
     let mut f = fixture(Some("test -f fix.txt && test -f draft.txt"), agent("echo draft > draft.txt", &verdict_line("needs_input", "", "Which colour?")));
-    assert!(matches!(run(&f, "D2").unwrap(), Outcome::NeedsInput { .. }));
+    assert!(matches!(run(&f, "T2").unwrap(), Outcome::NeedsInput { .. }));
     // A fix lands on main while the card waits (like a fix to install).
     sh(&f.project, "echo fixed > fix.txt && git add fix.txt && git commit -qm fix");
     // The restart sees both the fix and its own draft.
     f.settings.agent_cmd = agent("test -f fix.txt && test -f draft.txt && echo hi > hello.txt", &verdict_line("done", "Done.", ""));
-    let out = run(&f, "D2").unwrap();
+    let out = run(&f, "T2").unwrap();
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "hi\n");
 }
@@ -229,13 +229,13 @@ fn a_parked_branch_picks_up_newer_main() {
 #[test]
 fn red_verify_goes_to_needs_input() {
     let f = fixture(Some("echo nope && false"), agent("echo hi > hello.txt", &verdict_line("done", "x", "")));
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     let Outcome::NeedsInput { question } = out else { panic!("{out:?}") };
     assert!(question.starts_with("Verify failed"), "{question}");
     assert!(question.contains("nope"));
-    let rec = one_run(&f, "D1", "needs_input", "verify_failed");
+    let rec = one_run(&f, "T1", "needs_input", "verify_failed");
     assert!(rec.detail.starts_with("Verify failed"), "{}", rec.detail);
-    assert_eq!(one_ask(&f, "D1", "verify_failed").question, question);
+    assert_eq!(one_ask(&f, "T1", "verify_failed").question, question);
     assert!(rec.phase_ms.contains_key("verify") && !rec.phase_ms.contains_key("publish"));
     assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "2", "only the backlog commit");
 }
@@ -243,29 +243,29 @@ fn red_verify_goes_to_needs_input() {
 #[test]
 fn touching_the_checks_is_not_merged() {
     let f = fixture(Some("true"), agent("echo more >> AGENTS.md", &verdict_line("done", "x", "")));
-    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    let Outcome::NeedsInput { question } = run(&f, "T1").unwrap() else { panic!() };
     assert!(question.contains("touches the checks: AGENTS.md"), "{question}");
-    one_run(&f, "D1", "needs_input", "guard");
-    one_ask(&f, "D1", "guard");
+    one_run(&f, "T1", "needs_input", "guard");
+    one_ask(&f, "T1", "guard");
 }
 
 #[test]
 fn no_verify_line_refuses_to_start() {
     let f = fixture(None, agent("true", &verdict_line("done", "x", "")));
-    assert!(run(&f, "D1").unwrap_err().contains("Verify"));
+    assert!(run(&f, "T1").unwrap_err().contains("Verify"));
 }
 
 #[test]
 fn a_dirty_folder_blocks_the_merge_until_it_is_clean() {
     let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "Added.", "")));
     fs::write(f.project.join("hello.txt"), "mine\n").unwrap(); // untracked, in the way
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     assert!(matches!(out, Outcome::Blocked { .. }), "{out:?}");
-    let rec = one_run(&f, "D1", "blocked", "blocked");
+    let rec = one_run(&f, "T1", "blocked", "blocked");
     assert!(rec.detail.starts_with("Merged work is waiting"), "{}", rec.detail);
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "mine\n", "never overwritten");
     fs::remove_file(f.project.join("hello.txt")).unwrap();
-    let out = retry_blocked(&f.project, "D1").unwrap();
+    let out = retry_blocked(&f.project, "T1").unwrap();
     assert!(matches!(out, Outcome::Done { pushed: true, .. }), "{out:?}");
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap(), "hi\n");
 }
@@ -274,24 +274,24 @@ fn a_dirty_folder_blocks_the_merge_until_it_is_clean() {
 fn blocked_work_that_main_moved_past_runs_again_cleanly() {
     let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "Added.", "")));
     fs::write(f.project.join("hello.txt"), "mine\n").unwrap();
-    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Blocked { .. }));
+    assert!(matches!(run(&f, "T1").unwrap(), Outcome::Blocked { .. }));
     // He clears the way but commits something first: the waiting commit is stale.
     fs::remove_file(f.project.join("hello.txt")).unwrap();
     sh(&f.project, "echo y > y.txt && git add y.txt && git commit -qm y");
-    assert!(retry_blocked(&f.project, "D1").unwrap_err().contains("main moved"));
-    assert!(!worktree_root(&f.project).join("d1").exists(), "parked");
-    assert_eq!(git(&f.project, &["log", "-1", "--format=%s", "baton/d1"]).unwrap(), "D1: Added.", "bookkeeping dropped, work kept");
+    assert!(retry_blocked(&f.project, "T1").unwrap_err().contains("main moved"));
+    assert!(!worktree_root(&f.project).join("t1").exists(), "parked");
+    assert_eq!(git(&f.project, &["log", "-1", "--format=%s", "baton/t1"]).unwrap(), "T1: Added.", "bookkeeping dropped, work kept");
     // The card is still in Open: running it again lands it, with one changelog line.
-    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Done { .. }));
-    assert_eq!(main_file(&f, "changelog.md").matches("**D1**").count(), 1);
-    assert!(!main_file(&f, "backlog.md").contains("**D1**"));
+    assert!(matches!(run(&f, "T1").unwrap(), Outcome::Done { .. }));
+    assert_eq!(main_file(&f, "changelog.md").matches("**T1**").count(), 1);
+    assert!(!main_file(&f, "backlog.md").contains("**T1**"));
 }
 
 #[test]
 fn folder_on_another_branch_gets_main_by_ref_only() {
     let f = fixture(Some("true"), agent("echo hi > hello.txt", &verdict_line("done", "Added.", "")));
     sh(&f.project, "git switch -q -c mine");
-    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Done { .. }));
+    assert!(matches!(run(&f, "T1").unwrap(), Outcome::Done { .. }));
     assert!(!f.project.join("hello.txt").exists(), "folder untouched");
     assert!(git(&f.project, &["show", "main:hello.txt"]).is_ok());
 }
@@ -303,7 +303,7 @@ fn origin_ahead_is_pulled_first() {
     let other = f._tmp.path().join("other");
     sh(f._tmp.path(), &format!("git clone -q {} other", f.origin.display()));
     sh(&other, "git config user.name O && git config user.email o@e && echo x > other.txt && git add -A && git commit -qm other && git push -q origin main");
-    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Done { pushed: true, .. }));
+    assert!(matches!(run(&f, "T1").unwrap(), Outcome::Done { pushed: true, .. }));
     assert!(f.project.join("other.txt").exists());
     assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "4");
 }
@@ -312,11 +312,11 @@ fn origin_ahead_is_pulled_first() {
 fn usage_limit_requeues_instead_of_asking() {
     let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1800000000}}"#;
     let f = fixture(Some("true"), format!("cat >/dev/null; printf '%s\\n' {}; exit 1", shell_quote(line)));
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     assert_eq!(out, Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: Some(1800000000) });
-    let rec = one_run(&f, "D1", "interrupted", "usage_limit");
+    let rec = one_run(&f, "T1", "interrupted", "usage_limit");
     assert_eq!(rec.detail, "usage limit");
-    assert!(main_file(&f, "backlog.md").contains("**D1**"));
+    assert!(main_file(&f, "backlog.md").contains("**T1**"));
 }
 
 #[test]
@@ -324,17 +324,17 @@ fn a_retry_after_a_usage_limit_is_told_about_the_parked_work() {
     // The limit ends the first run after the agent wrote a draft; Baton parks it on the branch.
     let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1800000000}}"#;
     let mut f = fixture(Some("test -f hello.txt"), format!("cat >/dev/null; echo draft > draft.txt; printf '%s\\n' {}; exit 1", shell_quote(line)));
-    assert!(matches!(run(&f, "D1").unwrap(), Outcome::Interrupted { limited: true, .. }));
+    assert!(matches!(run(&f, "T1").unwrap(), Outcome::Interrupted { limited: true, .. }));
     // A limit is not a failed attempt, so this is attempt 1 again: the prompt still names the draft.
     let done = verdict_line("done", "Done.", "");
     f.settings.agent_cmd = format!("grep 'draft.txt' >/dev/null && echo hi > hello.txt; printf '%s\\n' {}", shell_quote(&done));
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
 }
 
 #[test]
 fn the_prompt_names_earlier_work_only_when_the_branch_holds_some() {
-    let item = bookkeeping::find_item(BACKLOG, "D1").unwrap();
+    let item = bookkeeping::find_item(BACKLOG, "T1").unwrap();
     assert!(!prompt_for(&item, "true", 1, "").contains("earlier"));
     assert!(prompt_for(&item, "true", 1, " draft.txt | 1 +").contains("stopped before it finished"));
     assert!(prompt_for(&item, "true", 2, " draft.txt | 1 +").contains("This is attempt 2"));
@@ -343,18 +343,18 @@ fn the_prompt_names_earlier_work_only_when_the_branch_holds_some() {
 #[test]
 fn a_crash_is_retried_once_then_asks() {
     let f = fixture(Some("true"), "cat >/dev/null; exit 3".into());
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     assert!(matches!(out, Outcome::Interrupted { limited: false, .. }), "{out:?}");
-    let Outcome::NeedsInput { question } = run_with(&f, "D1", 2, &|| false).unwrap() else { panic!() };
+    let Outcome::NeedsInput { question } = run_with(&f, "T1", 2, &|| false).unwrap() else { panic!() };
     assert!(question.contains("failed twice"), "{question}");
     let all = runs(&f);
     assert_eq!(all.len(), 2, "{all:?}");
-    check_line(&all[0], "D1", "interrupted", "no_verdict");
-    check_line(&all[1], "D1", "needs_input", "no_verdict");
+    check_line(&all[0], "T1", "interrupted", "no_verdict");
+    check_line(&all[1], "T1", "needs_input", "no_verdict");
     assert_eq!((all[0].attempt, all[1].attempt), (1, 2));
     assert!(all[1].detail.contains("failed twice"));
     assert_eq!(asks::read(&f.settings.home).len(), 1, "only the second failure asks");
-    let ask = one_ask(&f, "D1", "crash");
+    let ask = one_ask(&f, "T1", "crash");
     assert_eq!(ask.run_id.as_deref(), Some(all[1].run_id.as_str()));
 }
 
@@ -363,26 +363,26 @@ fn a_stall_is_killed() {
     let mut f = fixture(Some("true"), "cat >/dev/null; sleep 30".into());
     f.settings.stall_timeout = Duration::from_secs(1);
     let start = Instant::now();
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     assert!(matches!(out, Outcome::Interrupted { .. }), "{out:?}");
     assert!(start.elapsed() < Duration::from_secs(10));
-    let rec = one_run(&f, "D1", "interrupted", "crash");
+    let rec = one_run(&f, "T1", "interrupted", "crash");
     assert!(rec.detail.starts_with("stalled"), "{}", rec.detail);
 }
 
 #[test]
 fn a_stop_is_logged_as_stopped() {
     let f = fixture(Some("true"), "cat >/dev/null; sleep 30".into());
-    let out = run_with(&f, "D1", 1, &|| true).unwrap();
+    let out = run_with(&f, "T1", 1, &|| true).unwrap();
     assert_eq!(out, Outcome::Interrupted { reason: "stopped".into(), limited: false, resets_at: None });
-    one_run(&f, "D1", "interrupted", "stopped");
+    one_run(&f, "T1", "interrupted", "stopped");
 }
 
 #[test]
 fn an_error_is_logged_as_a_crash() {
     let f = fixture(Some("true"), agent("true", &verdict_line("done", "x", "")));
-    let err = run(&f, "D9").unwrap_err();
-    let rec = one_run(&f, "D9", "error", "crash");
+    let err = run(&f, "T9").unwrap_err();
+    let rec = one_run(&f, "T9", "error", "crash");
     assert_eq!(rec.detail, err);
     assert!(rec.detail.contains("not in backlog.md"), "{}", rec.detail);
 }
@@ -393,10 +393,10 @@ fn a_failed_install_is_logged() {
     // An invalid lockfile on main makes `npm ci` fail.
     fs::write(f.project.join("package-lock.json"), "not json").unwrap();
     sh(&f.project, "git add -A && git commit -qm lock");
-    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    let Outcome::NeedsInput { question } = run(&f, "T1").unwrap() else { panic!() };
     assert!(question.starts_with("Install failed"), "{question}");
-    let rec = one_run(&f, "D1", "needs_input", "install_failed");
-    one_ask(&f, "D1", "install_failed");
+    let rec = one_run(&f, "T1", "needs_input", "install_failed");
+    one_ask(&f, "T1", "install_failed");
     assert!(rec.phase_ms.contains_key("install") && !rec.phase_ms.contains_key("agent"));
 }
 
@@ -405,19 +405,19 @@ fn a_conflict_with_main_is_logged() {
     // The agent writes hello.txt and so does a commit on the user's main meanwhile.
     let body = "echo mine > hello.txt; cd ../../../../demo && echo other > hello.txt && git add hello.txt && git -c user.name=O -c user.email=o@e commit -qm other";
     let f = fixture(Some("true"), agent(body, &verdict_line("done", "x", "")));
-    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    let Outcome::NeedsInput { question } = run(&f, "T1").unwrap() else { panic!() };
     assert!(question.contains("conflicts"), "{question}");
-    one_run(&f, "D1", "needs_input", "conflict");
-    one_ask(&f, "D1", "conflict");
+    one_run(&f, "T1", "needs_input", "conflict");
+    one_ask(&f, "T1", "conflict");
 }
 
 #[test]
 fn done_with_no_change_is_logged() {
     let f = fixture(Some("true"), agent("true", &verdict_line("done", "x", "")));
-    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    let Outcome::NeedsInput { question } = run(&f, "T1").unwrap() else { panic!() };
     assert!(question.contains("changed nothing"), "{question}");
-    let rec = one_run(&f, "D1", "needs_input", "no_change");
-    one_ask(&f, "D1", "no_change");
+    let rec = one_run(&f, "T1", "needs_input", "no_change");
+    one_ask(&f, "T1", "no_change");
     assert_eq!(rec.files_changed, Some(0));
 }
 
@@ -426,10 +426,10 @@ fn main_that_keeps_moving_is_logged() {
     // Every verify commits to the user's main, so publishing never finds it where it was.
     let verify = "cd ../../../../demo && echo $(date +%s%N) > y.txt && git add y.txt && git -c user.name=O -c user.email=o@e commit -qm y";
     let f = fixture(Some(verify), agent("echo hi > hello.txt", &verdict_line("done", "x", "")));
-    let Outcome::NeedsInput { question } = run(&f, "D1").unwrap() else { panic!() };
+    let Outcome::NeedsInput { question } = run(&f, "T1").unwrap() else { panic!() };
     assert!(question.contains("kept moving"), "{question}");
-    let rec = one_run(&f, "D1", "needs_input", "main_moved");
-    one_ask(&f, "D1", "main_moved");
+    let rec = one_run(&f, "T1", "needs_input", "main_moved");
+    one_ask(&f, "T1", "main_moved");
     assert_eq!(rec.rebase_rounds, 3);
 }
 
@@ -438,7 +438,7 @@ fn a_plain_panic_still_writes_the_line() {
     let f = fixture(Some("true"), agent("true", &verdict_line("done", "x", "")));
     let rec = Recorder {
         home: f.settings.home.clone(),
-        rec: runlog::RunRecord { v: 1, project: "demo".into(), item: "D1".into(), ..Default::default() },
+        rec: runlog::RunRecord { v: 1, project: "demo".into(), item: "T1".into(), ..Default::default() },
         phase: None,
         written: false,
     };
@@ -507,13 +507,13 @@ fn real_agent_lands_a_card() {
     f.settings.agent_timeout = Duration::from_secs(600);
     fs::write(f.project.join("backlog.md"), BACKLOG.replace("Write hello.txt.", "Create hello.txt containing exactly the word hi and a newline.")).unwrap();
     sh(&f.project, "git commit -qam task && git push -q origin main");
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     eprintln!("{out:?}");
     eprintln!("{}", main_file(&f, "changelog.md"));
     assert!(matches!(out, Outcome::Done { pushed: true, .. }), "{out:?}");
     assert_eq!(fs::read_to_string(f.project.join("hello.txt")).unwrap().trim(), "hi");
     // A real run writes a full line: the agent's own numbers included.
-    let rec = one_run(&f, "D1", "done", "done");
+    let rec = one_run(&f, "T1", "done", "done");
     eprintln!("{}", serde_json::to_string(&rec).unwrap());
     assert!(rec.agent_model.is_some() && rec.cost_usd.is_some() && rec.turns.is_some() && rec.output_tokens.is_some(), "{rec:?}");
     assert!(rec.tool_calls > 0, "{rec:?}");
@@ -525,14 +525,14 @@ fn main_moving_during_verify_redoes_bookkeeping_once() {
     // so publishing finds main moved and lands on a second round.
     let verify = "test -f ../../../../moved || (touch ../../../../moved && cd ../../../../demo && echo y > y.txt && git add y.txt && git -c user.name=O -c user.email=o@e commit -qm y)";
     let f = fixture(Some(verify), agent("echo hi > hello.txt", &verdict_line("done", "Added hello.txt.", "")));
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     assert!(matches!(out, Outcome::Done { .. }), "{out:?}");
     assert_eq!(git(&f.project, &["rev-list", "--count", "main"]).unwrap(), "4", "init, y, work, bookkeeping");
     let work = git(&f.project, &["rev-parse", "--short", "main~1"]).unwrap();
     let log = main_file(&f, "changelog.md");
-    assert_eq!(log.matches("**D1**").count(), 1, "{log}");
-    assert!(log.contains(&format!("- **D1** `feat` Write hello.txt. {work}\n")), "{log}");
-    assert!(!main_file(&f, "backlog.md").contains("**D1**"));
+    assert_eq!(log.matches("**T1**").count(), 1, "{log}");
+    assert!(log.contains(&format!("- **T1** `feat` Write hello.txt. {work}\n")), "{log}");
+    assert!(!main_file(&f, "backlog.md").contains("**T1**"));
 }
 
 #[test]
@@ -583,10 +583,10 @@ fn commit_backlog_commits_only_backlog_and_only_on_main() {
 fn a_board_edit_during_the_run_does_not_block_landing() {
     // The agent stands in for Amit adding a card on the board mid-run.
     let f = fixture(Some("true"), agent("echo hi > hello.txt && printf '\\n- typed during the run\\n' >> ../../../../demo/backlog.md", &verdict_line("done", "Added.", "")));
-    let out = run(&f, "D1").unwrap();
+    let out = run(&f, "T1").unwrap();
     assert!(matches!(out, Outcome::Done { pushed: true, .. }), "{out:?}");
     let main = main_file(&f, "backlog.md");
     assert!(main.contains("- typed during the run"), "{main}");
-    assert!(!main.contains("**D1**"), "the item left Open");
+    assert!(!main.contains("**T1**"), "the item left Open");
     assert!(git(&f.project, &["status", "--porcelain", "--", "backlog.md"]).unwrap().is_empty());
 }

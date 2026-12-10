@@ -5,9 +5,9 @@ import {
   deleteCard,
   doneStats,
   editCard,
-  groupLetter,
   idInUse,
   isId,
+  itemLines,
   moveCard,
   nextId,
   parseBacklog,
@@ -22,22 +22,35 @@ import {
   settingLabel,
   suggestPrompt,
   MODEL_RULE,
+  TYPES,
   unsetCards,
   triageCard,
   triagePrompt,
+  waiting,
   type ColumnId,
+  type NewItem,
 } from "./backlog";
 import type { AcceptedRule } from "./proposals";
 
-// Copies of real files, read only. Tests never write to disk.
-const duet = readFileSync(new URL("../../fixtures/projects/duet/backlog.md", import.meta.url), "utf8");
-const duetLog = readFileSync(new URL("../../fixtures/projects/duet/changelog.md", import.meta.url), "utf8");
-const baton = readFileSync(new URL("../../fixtures/projects/baton/backlog.md", import.meta.url), "utf8");
-const batonLog = readFileSync(new URL("../../fixtures/projects/baton/changelog.md", import.meta.url), "utf8");
+// Copies of the real files of the eight projects in Develop/, read only. Tests never write to disk.
+const PROJECTS = ["backgrounds-lab", "baton", "doctors-template-website", "duet", "glaze", "monocle", "personal-website", "record-player"];
+const read = (name: string, file: string) => readFileSync(new URL(`../../fixtures/develop/${name}/${file}`, import.meta.url), "utf8");
+const backlogOf = (name: string) => read(name, "backlog.md");
+const logOf = (name: string) => read(name, "changelog.md");
+
+const doctors = backlogOf("doctors-template-website");
+const doctorsLog = logOf("doctors-template-website");
+const records = backlogOf("record-player");
+const recordsLog = logOf("record-player");
+const baton = backlogOf("baton");
+const batonLog = logOf("baton");
+const duet = backlogOf("duet");
+const glaze = backlogOf("glaze");
+const glazeLog = logOf("glaze");
 
 const cards = (src: string, column?: ColumnId) => parseBacklog(src).cards.filter((c) => !column || c.column === column);
 const byId = (src: string, id: string) => cards(src).find((c) => c.id === id)!;
-const byText = (src: string, part: string) => cards(src).find((c) => c.raw.includes(part))!;
+const ids = (src: string, column: ColumnId) => cards(src, column).map((c) => c.id);
 
 /** Every line of `a` that is not in `changed` appears in `b`, in the same order. */
 function keepsOrder(a: string, b: string, changed: string[]) {
@@ -45,288 +58,430 @@ function keepsOrder(a: string, b: string, changed: string[]) {
   expect(rest(b)).toEqual(rest(a));
 }
 
+const ITEM_LINE = /^- \*\*T\d+\*\* `(bug|feat|ux|chore)` \S.*$/;
+
+/** The rules of Develop/AGENTS.md section 4 that `check.mjs` enforces on backlog.md. Empty when the file is in layout. */
+function layoutGaps(src: string, whole = true): string[] {
+  const gaps: string[] = [];
+  const L = src.split("\n");
+  if (L[0] !== "# Backlog") gaps.push("starts with # Backlog");
+  const sections: string[] = [];
+  let item: { id: string; done: number; plain: number; q: number; a: number } | null = null;
+  let needGoal = false;
+  let section = "";
+  const close = () => {
+    if (item && (item.done !== 1 || item.plain < 1)) gaps.push(`${item.id}: body and one Done when`);
+    if (item && item.a > item.q) gaps.push(`${item.id}: Answer without Question`);
+    item = null;
+  };
+  L.forEach((l, i) => {
+    if (i === 0 || !l.trim()) return;
+    if (needGoal) {
+      needGoal = false;
+      if (/^Goal: \S/.test(l)) return;
+      gaps.push(`line ${i + 1}: Goal expected`);
+    }
+    let m;
+    if ((m = l.match(/^## (.+)$/))) {
+      close();
+      section = m[1];
+      sections.push(section);
+    } else if ((m = l.match(/^### (.+)$/))) {
+      close();
+      if (!/^M\d+ \S/.test(m[1]) || section !== "Open items") gaps.push(`line ${i + 1}: milestone heading`);
+      needGoal = true;
+    } else if (l.startsWith("- ")) {
+      close();
+      if (!ITEM_LINE.test(l)) gaps.push(`line ${i + 1}: item line`);
+      item = { id: l.match(/\*\*(T\d+)\*\*/)?.[1] ?? "?", done: 0, plain: 0, q: 0, a: 0 };
+    } else if (/^ {2}\S/.test(l) && item) {
+      if (/^ {2}Done when: \S/.test(l)) item.done++;
+      else if (/^ {2}Question: \S/.test(l)) item.q++;
+      else if (/^ {2}Answer: \S/.test(l)) item.a++;
+      else item.plain++;
+    } else gaps.push(`line ${i + 1}: not part of the layout: ${l}`);
+  });
+  close();
+  if (whole && sections.join("|") !== "Inbox|Open items|Parked") gaps.push(`sections: ${sections.join(", ")}`);
+  return gaps;
+}
+
+const note: NewItem = { type: "bug", title: "Fix the dropped edge", body: "The edge drops. It should not.", doneWhen: "the edge holds" };
+
+describe("every project's backlog shows without loss", () => {
+  it("is in layout, so the checks below are about the parser", () => {
+    for (const name of PROJECTS) expect(layoutGaps(backlogOf(name)), name).toEqual([]);
+  });
+
+  it.each(PROJECTS)("%s: every line is a heading, a goal, an item or part of an item", (name) => {
+    const src = backlogOf(name);
+    const b = parseBacklog(src);
+    const covered = new Set<number>();
+    // `# Backlog`.
+    covered.add(0);
+    for (const s of b.sections) {
+      covered.add(s.start);
+      for (const g of s.groups) {
+        covered.add(g.start);
+        expect(g.goal, `${g.title} has a goal`).not.toBeNull();
+        covered.add(g.head);
+      }
+    }
+    for (const c of b.cards) for (let i = c.line; i < c.line + c.span; i++) covered.add(i);
+    const lost = b.lines.map((l, i) => ({ l, i })).filter((x) => x.l.trim() && !covered.has(x.i));
+    expect(lost).toEqual([]);
+    // The text comes back as it went in.
+    expect(b.lines.join(b.eol)).toBe(src);
+    // Every item line of the file is a card with its ID, type and title.
+    const itemLines = src.split("\n").filter((l) => l.startsWith("- "));
+    expect(b.cards.map((c) => c.raw)).toEqual(itemLines);
+    for (const c of b.cards) {
+      expect(c.id).toMatch(/^T\d+$/);
+      expect(TYPES).toContain(c.type);
+      expect(c.text.length).toBeGreaterThan(0);
+      expect(c.body).toContain("Done when: ");
+    }
+    // Sections in the file's order, headings with the column they feed.
+    expect(b.sections.map((s) => s.title)).toEqual(["Inbox", "Open items", "Parked"]);
+    expect(b.sections.map((s) => s.column)).toEqual(["inbox", "open", "parked"]);
+  });
+
+  it.each(PROJECTS)("%s: every changelog line is a heading or an entry", (name) => {
+    const src = logOf(name);
+    const done = parseChangelog(src, Infinity);
+    const bullets = src.split("\n").filter((l) => l.startsWith("- "));
+    expect(done).toHaveLength(bullets.length);
+    expect(new Set(done.map((d) => d.ratingKey)).size).toBe(done.length);
+    expect(done.every((d) => d.id && d.heading)).toBe(true);
+    expect(src.split("\n")[2]).toBe("## Unreleased");
+    expect(doneStats(src).total).toBe(done.length);
+    const headings = src.split("\n").filter((l) => l.startsWith("## ")).map((l) => l.slice(3));
+    expect([...new Set(done.map((d) => d.heading))]).toEqual(headings.filter((h) => done.some((d) => d.heading === h)));
+  });
+});
+
 describe("parse", () => {
-  it("finds Duet's cards by section and group", () => {
-    const open = cards(duet, "open");
-    expect(open.map((c) => c.id)).toEqual(["U22", "U23", "U24", "U25", "C25", "C27", "C28", "C29", "S15", "S18", "Q8"]);
-    expect(byId(duet, "C28")).toMatchObject({ group: "Canvas", type: "feat", checked: false });
-    expect(byId(duet, "C28").text.startsWith("A line primitive")).toBe(true);
-    expect(cards(duet, "inbox")).toHaveLength(5);
-    expect(cards(duet, "wip")).toHaveLength(0);
+  it("reads the sections, milestones and goals of a backlog with all three", () => {
+    const b = parseBacklog(doctors);
+    expect(ids(doctors, "open")).toEqual(["T22", "T23", "T25", "T32", "T33", "T8", "T5", "T6"]);
+    expect(cards(doctors, "open").map((c) => c.group)).toEqual([
+      null, null, null, "M2 Built on Glaze", "M2 Built on Glaze", "M3 Finished and customized", "M3 Finished and customized", "M4 Simple CMS",
+    ]);
+    const open = b.sections.find((s) => s.column === "open")!;
+    expect(open.groups.map((g) => g.title)).toEqual(["M2 Built on Glaze", "M3 Finished and customized", "M4 Simple CMS"]);
+    expect(open.groups[0].goal).toMatch(/^Every part of the site is built from Glaze components/);
+    expect(open.groups[0].head).toBe(open.groups[0].start + 1);
+    expect(byId(doctors, "T22")).toMatchObject({ type: "chore", text: "Clinic email and accessibility contact" });
+    expect(byId(doctors, "T22").body).toMatch(/^`check:launch` still fails[^\n]*\nDone when: [^\n]*\nQuestion: Which email/);
+    expect(byId(doctors, "T22").span).toBe(4);
   });
 
-  it("ignores Parked, Milestones, Rules and prose", () => {
-    const all = cards(duet);
-    expect(all.some((c) => c.id?.startsWith("L1"))).toBe(false);
-    expect(all.some((c) => c.raw.includes("Line height Auto"))).toBe(false);
-    expect(all.some((c) => c.raw.includes("**Open items**"))).toBe(false);
+  it("reads Inbox, Open and Parked", () => {
+    expect(ids(records, "inbox")).toEqual(["T18", "T19", "T20"]);
+    expect(cards(records, "open")).toHaveLength(16);
+    expect(ids(records, "parked")).toEqual(["T21", "T22", "T23", "T24"]);
+    expect(ids(duet, "parked")).toEqual(["T2", "T3", "T4", "T5", "T6", "T7", "T8"]);
+    expect(cards(duet, "open")).toHaveLength(0);
+    expect(ids(glaze, "inbox")).toEqual(["T3", "T4", "T5", "T6"]);
+    expect(ids(baton, "open")).toEqual(["T6", "T7", "T8", "T9", "T10"]);
+    expect(byId(baton, "T6").group).toBe("M1 v1");
   });
 
-  it("reads Baton's own backlog", () => {
-    expect(cards(baton, "open").map((c) => c.id)).toEqual(["B1", "B2", "R1", "R2", "R3", "U1"]);
-    expect(byId(baton, "R1").group).toBe("Runner (v0.2)");
-    expect(cards(baton, "inbox")).toHaveLength(0);
+  it("finds a question that has no answer", () => {
+    expect(waiting(byId(records, "T2"))).toBe(true);
+    expect(waiting(byId(records, "T3"))).toBe(false);
+    const answered = "## Open items\n- **T1** `bug` Three word title\n  Why.\n  Done when: ok.\n  Question: a?\n  Answer: b.\n  Question: c?\n";
+    expect(waiting(byId(answered, "T1"))).toBe(true);
+    expect(waiting(byId(answered + "  Answer: d.\n", "T1"))).toBe(false);
   });
 
-  it("reads the latest changelog lines, skipping the code fence", () => {
-    const done = parseChangelog(duetLog, 3);
-    expect(done.map((d) => d.id)).toEqual(["Q9", "Q10", "C30"]);
-    expect(done[0].type).toBe("bug");
+  it("reads Inbox and Parked as sections without milestones, and keeps prose out of items", () => {
+    expect(cards(duet).some((c) => c.raw.includes("# Backlog"))).toBe(false);
+    expect(parseBacklog(duet).sections.every((s) => s.groups.length === 0)).toBe(true);
+  });
+
+  it("does not read items inside a code fence", () => {
+    const src = "# Backlog\n\n## Inbox\n```\n- **T9** `bug` fake\n```\n## Open items\n- **T1** `bug` real\n";
+    expect(cards(src).map((c) => c.id)).toEqual(["T1"]);
+  });
+
+  it("reads the changelog: Unreleased, versions and dropped lines", () => {
+    const done = parseChangelog(batonLog, Infinity);
+    expect(done.map((d) => [d.id, d.heading, d.dropped])).toEqual([
+      ["T5", "Unreleased", false],
+      ["T4", "Unreleased", true],
+      ["T3", "Unreleased", true],
+      ["T2", "Unreleased", true],
+      ["T1", "Unreleased", false],
+    ]);
+    expect(done[0]).toMatchObject({ type: "feat", title: "Find projects in Develop" });
+    expect(done[0].text.startsWith("Baton lists every folder")).toBe(true);
+    expect(done[1]).toMatchObject({ type: null, title: null, text: "split into T5 to T10 under M1 v1." });
+    expect(parseChangelog(batonLog, 2).map((d) => d.id)).toEqual(["T5", "T4"]);
   });
 });
 
 describe("edits keep the format", () => {
-  it("adds to an Inbox that has prose and items, after the last item", () => {
-    const out = addToInbox(duet, "a new note");
-    const inbox = cards(out, "inbox");
-    expect(inbox).toHaveLength(6);
-    expect(inbox[5].raw).toBe("- a new note");
-    expect(out.replace("- a new note\n", "")).toBe(duet);
+  it("adds to an empty Inbox with the next ID and a Done when line", () => {
+    const out = addToInbox(baton, batonLog, note);
+    expect(out).toContain("## Inbox\n- **T11** `bug` Fix the dropped edge\n  The edge drops. It should not.\n  Done when: the edge holds\n\n## Open items");
+    expect(layoutGaps(out)).toEqual([]);
+    expect(ids(out, "inbox")).toEqual(["T11"]);
+    expect(deleteCard(out, byId(out, "T11"))).toBe(baton);
   });
 
-  it("adds to an empty Inbox without a blank line, like the file", () => {
-    const out = addToInbox(baton, "first idea");
-    expect(out).toContain("## Inbox\n- first idea\n\n## Open items");
-    expect(out.replace("- first idea\n", "")).toBe(baton);
+  it("adds after the last item of a full Inbox, taking an ID above both files", () => {
+    const out = addToInbox(records, recordsLog, note);
+    expect(ids(out, "inbox")).toEqual(["T18", "T19", "T20", "T25"]);
+    expect(layoutGaps(out)).toEqual([]);
+    expect(deleteCard(out, byId(out, "T25"))).toBe(records);
   });
 
-  it("edits only the text, keeping bullet, checkbox, ID and type", () => {
-    const c = byId(duet, "S15");
-    const out = editCard(duet, c, "Home: sort files three ways.\n(Amit)", c.body);
-    expect(byId(out, "S15").raw).toBe("- [ ] **S15** `feat` Home: sort files three ways. (Amit)");
-    keepsOrder(duet, out, [c.raw, byId(out, "S15").raw]);
+  it("adds to an Inbox that sits after a blank line, like the file", () => {
+    const out = addToInbox(duet, logOf("duet"), note);
+    expect(out).toContain("## Inbox\n- **T9** `bug`");
+    expect(layoutGaps(out)).toEqual([]);
+  });
+
+  it("writes an item as a title line and an indented body", () => {
+    expect(itemLines("T3", { type: "ux", title: " A title\nhere ", body: "One.\n\nTwo.", doneWhen: "it works" })).toEqual([
+      "- **T3** `ux` A title here",
+      "  One.",
+      "  Two.",
+      "  Done when: it works",
+    ]);
+    expect(addToInbox(baton, null, { ...note, title: "  " })).toBe(baton);
+  });
+
+  it("escapes a body line that would open a code fence", () => {
+    const out = addToInbox(baton, batonLog, { ...note, body: "see:\n```ts\ncode" });
+    expect(cards(out).map((c) => c.id)).toEqual(["T11", "T6", "T7", "T8", "T9", "T10"]);
+    expect(out).toContain("  \\```ts\n");
+  });
+
+  it("edits only the text, keeping bullet, ID and type", () => {
+    const c = byId(records, "T3");
+    const out = editCard(records, c, "Speed up\nfirst cover load", c.body);
+    expect(byId(out, "T3").raw).toBe("- **T3** `ux` Speed up first cover load");
+    keepsOrder(records, out, [c.raw, byId(out, "T3").raw]);
   });
 
   it("reads the title and body, and edits them separately", () => {
-    const src = "## Open items\n\n- [ ] **A1** `feat` Short title\n  First line.\n    - sub\n- [ ] **A2** `bug` two\n";
-    const c = byId(src, "A1");
+    const src = "# Backlog\n\n## Open items\n\n- **T1** `feat` Short title\n  First line.\n  Done when: ok.\n- **T2** `bug` two\n";
+    const c = byId(src, "T1");
     expect(c.text).toBe("Short title");
-    expect(c.body).toBe("First line.\n  - sub");
-    // Title only: the body lines stay byte for byte.
+    expect(c.body).toBe("First line.\nDone when: ok.");
     expect(editCard(src, c, "New title")).toBe(src.replace("Short title", "New title"));
     expect(editCard(src, c, "New title", c.body)).toBe(src.replace("Short title", "New title"));
-    // Body: rewritten with the card's indent; blank lines dropped.
-    const out = editCard(src, c, "Short title", "One.\n\n- two");
-    expect(out).toBe("## Open items\n\n- [ ] **A1** `feat` Short title\n  One.\n  - two\n- [ ] **A2** `bug` two\n");
-    // Clearing the body removes its lines.
-    expect(editCard(src, c, "Short title", "  ")).toBe("## Open items\n\n- [ ] **A1** `feat` Short title\n- [ ] **A2** `bug` two\n");
-    // A card without a body gets one.
-    const two = byId(src, "A2");
+    const out = editCard(src, c, "Short title", "One.\n\nDone when: two.");
+    expect(out).toBe("# Backlog\n\n## Open items\n\n- **T1** `feat` Short title\n  One.\n  Done when: two.\n- **T2** `bug` two\n");
+    expect(editCard(src, c, "Short title", "  ")).toBe("# Backlog\n\n## Open items\n\n- **T1** `feat` Short title\n- **T2** `bug` two\n");
+    const two = byId(src, "T2");
     expect(editCard(src, two, "two", "why")).toBe(src.replace("`bug` two\n", "`bug` two\n  why\n"));
     expect(editCard(src, c, "Short title", c.body)).toBe(src);
   });
 
-  it("adds a multi-line Inbox note as a title and a body", () => {
-    const out = addToInbox(baton, "first idea\nmore about it\n\nand this");
-    expect(out).toContain("## Inbox\n- first idea\n  more about it\n  and this\n\n## Open items");
-    const c = byText(out, "first idea");
-    expect(c).toMatchObject({ text: "first idea", body: "more about it\nand this" });
+  it("moves an Inbox item to the end of the items with no milestone", () => {
+    const out = moveCard(glaze, byId(glaze, "T3"), { column: "open" });
+    expect(layoutGaps(out)).toEqual([]);
+    // Glaze has only M1 v1 in Open, so the item lands above it, and below no one.
+    expect(out).toContain("## Open items\n- **T3** `feat` Opaque hover for ListRow");
+    expect(byId(out, "T3").group).toBeNull();
+    expect(ids(out, "open")).toEqual(["T3", "T2"]);
+    expect(ids(out, "inbox")).toEqual(["T4", "T5", "T6"]);
+    expect(out.indexOf("- **T3**")).toBeLessThan(out.indexOf("### M1 v1"));
   });
 
-  it("moves Open → WIP, creating In progress before Parked, and back", () => {
-    const c = byId(duet, "C28");
-    const out = moveCard(duet, c, { column: "wip" });
-    expect(cards(out, "wip").map((x) => x.id)).toEqual(["C28"]);
-    expect(out).toContain("\n## In progress\n\n" + c.raw + "\n\n## Parked\n");
-    keepsOrder(duet, out, [c.raw, "## In progress"]);
-    const back = moveCard(out, byId(out, "C28"), { column: "open", before: byId(out, "C29") });
-    expect(back).toBe(duet.replace("## Parked", "## In progress\n\n## Parked"));
+  it("moves an item after the last item with no milestone, and into a milestone", () => {
+    const out = moveCard(doctors, byId(doctors, "T22"), { column: "open", group: "M4 Simple CMS" });
+    expect(byId(out, "T22").group).toBe("M4 Simple CMS");
+    expect(ids(out, "open")).toEqual(["T23", "T25", "T32", "T33", "T8", "T5", "T6", "T22"]);
+    const top = moveCard(out, byId(out, "T6"), { column: "open" });
+    expect(ids(top, "open").slice(0, 3)).toEqual(["T23", "T25", "T6"]);
+    expect(byId(top, "T6").group).toBeNull();
+    expect(layoutGaps(out)).toEqual([]);
+    expect(layoutGaps(top)).toEqual([]);
+  });
+
+  it("moves an item into a milestone that has none yet, below its Goal line", () => {
+    const src = "# Backlog\n\n## Inbox\n- **T9** `bug` Nine\n  Why.\n  Done when: ok.\n\n## Open items\n\n### M1 v1\nGoal: one.\n\n## Parked\n";
+    const out = moveCard(src, byId(src, "T9"), { column: "open", group: "M1 v1" });
+    expect(out).toBe("# Backlog\n\n## Inbox\n\n## Open items\n\n### M1 v1\nGoal: one.\n- **T9** `bug` Nine\n  Why.\n  Done when: ok.\n\n## Parked\n");
+    expect(byId(out, "T9").group).toBe("M1 v1");
+  });
+
+  it("moves Open to Parked and back, and the file comes back", () => {
+    const c = byId(records, "T17");
+    const parked = moveCard(records, c, { column: "parked" });
+    expect(ids(parked, "parked")).toEqual(["T21", "T22", "T23", "T24", "T17"]);
+    expect(ids(parked, "open")).not.toContain("T17");
+    expect(layoutGaps(parked)).toEqual([]);
+    const back = moveCard(parked, byId(parked, "T17"), { column: "open", group: "M1 v1" });
+    expect(back).toBe(records);
+  });
+
+  it("moves into an empty Parked section", () => {
+    const out = moveCard(baton, byId(baton, "T10"), { column: "parked" });
+    expect(out.endsWith("## Parked\n- **T10** `feat` Close a finished milestone\n  When no item is left under a milestone, the same commit removes its heading and goal line, raises the version in `concept.md` (1.0 after M1, then 0.1 more) and turns `## Unreleased` into `## <version> (<date>)`.\n  Done when: landing the last item of a fixture milestone makes that one commit, and the check passes.\n")).toBe(true);
+    expect(layoutGaps(out)).toEqual([]);
   });
 
   it("moves within a column before another card", () => {
-    const out = moveCard(duet, byId(duet, "C29"), { column: "open", before: byId(duet, "C25") });
-    expect(cards(out, "open").map((c) => c.id).slice(4, 8)).toEqual(["C29", "C25", "C27", "C28"]);
-    keepsOrder(duet, out, [byId(duet, "C29").raw]);
-  });
-
-  it("moves into an empty group", () => {
-    const c = byId(duet, "Q8");
-    const out = moveCard(duet, c, { column: "open", group: "Text" });
-    expect(byId(out, "Q8").group).toBe("Text");
-    expect(out).toContain("### Text\n\n" + c.raw + "\n\n\n### Test reliability\n\n### Agent");
-  });
-
-  it("moves an Inbox note to Open and the whole file comes back on the reverse move", () => {
-    const note = byText(duet, "ungroup a frame");
-    const out = moveCard(duet, note, { column: "open", group: "Canvas" });
-    expect(cards(out, "inbox")).toHaveLength(4);
-    const moved = byText(out, "ungroup a frame");
-    expect(moved.group).toBe("Canvas");
-    const back = moveCard(out, moved, { column: "inbox", before: byText(out, "clipboard preview") });
-    expect(back).toBe(duet);
-  });
-
-  it("moves to Needs input on Baton's backlog, appending the section at the end of Open's neighbours", () => {
-    const out = moveCard(baton, byId(baton, "R1"), { column: "needs" });
-    expect(out).toContain("## Needs input\n- [ ] **R1**");
-    expect(out.indexOf("## Needs input")).toBeLessThan(out.indexOf("## Parked"));
-    expect(out.endsWith("\n")).toBe(true);
+    const out = moveCard(records, byId(records, "T9"), { column: "open", group: "M1 v1", before: byId(records, "T3") });
+    expect(ids(out, "open").slice(0, 3)).toEqual(["T2", "T9", "T3"]);
+    keepsOrder(records, out, byId(records, "T9").extra.concat(byId(records, "T9").raw));
+    expect(layoutGaps(out)).toEqual([]);
   });
 
   it("dropping a card where it already is changes nothing", () => {
-    const c = byId(duet, "C29");
-    expect(moveCard(duet, c, { column: "open", group: "Canvas" })).toBe(duet);
-    expect(moveCard(duet, c, { column: "open", before: c })).toBe(duet);
+    const c = byId(records, "T17");
+    expect(moveCard(records, c, { column: "open", group: "M1 v1" })).toBe(records);
+    expect(moveCard(records, c, { column: "open", group: "M1 v1", before: c })).toBe(records);
   });
 
   it("keeps CRLF line endings", () => {
     const crlf = baton.replace(/\n/g, "\r\n");
-    const out = addToInbox(crlf, "x");
-    expect(out).toContain("## Inbox\r\n- x\r\n");
-    expect(out.replace(/\r\n/g, "\n")).toBe(addToInbox(baton, "x"));
+    const out = addToInbox(crlf, batonLog, note);
+    expect(out).toContain("## Inbox\r\n- **T11**");
+    expect(out.replace(/\r\n/g, "\n")).toBe(addToInbox(baton, batonLog, note));
   });
 
   it("refuses a stale card", () => {
-    const c = byId(duet, "S15");
-    const changed = duet.replace("Home: sort", "Home: order");
+    const c = byId(records, "T3");
+    const changed = records.replace("Speed up first cover", "Make first cover");
     expect(() => editCard(changed, c, "y")).toThrow();
+    expect(() => moveCard(changed, c, { column: "parked" })).toThrow();
+    expect(() => deleteCard(changed, c)).toThrow();
   });
 
-  it("a section missing at the end of the file is appended with a final newline", () => {
-    const src = "# B\n\n## Open items\n- [ ] **A1** `feat` one\n";
-    const out = moveCard(src, byId(src, "A1"), { column: "needs" });
-    expect(out).toBe("# B\n\n## Open items\n\n## Needs input\n- [ ] **A1** `feat` one\n");
+  it("places a section that is missing before the next one", () => {
+    const src = "# Backlog\n\n## Inbox\n- **T1** `bug` One two three\n  x\n  Done when: y.\n\n## Parked\n";
+    const out = moveCard(src, byId(src, "T1"), { column: "open" });
+    expect(out).toBe("# Backlog\n\n## Inbox\n\n## Open items\n- **T1** `bug` One two three\n  x\n  Done when: y.\n\n## Parked\n");
   });
 
   it("carries indented continuation lines with the card", () => {
-    const src = "## Open items\n\n- [ ] **A1** `feat` one\n  - step a\n  - step b\n- [ ] **A2** `bug` two\n";
-    const a1 = byId(src, "A1");
-    expect(a1.span).toBe(3);
-    const out = moveCard(src, a1, { column: "open" });
-    expect(out).toBe("## Open items\n\n- [ ] **A2** `bug` two\n- [ ] **A1** `feat` one\n  - step a\n  - step b\n");
+    const src = "## Open items\n\n- **T1** `feat` one\n  step a\n  step b\n- **T2** `bug` two\n";
+    const a = byId(src, "T1");
+    expect(a.span).toBe(3);
+    expect(moveCard(src, a, { column: "open" })).toBe("## Open items\n\n- **T2** `bug` two\n- **T1** `feat` one\n  step a\n  step b\n");
   });
 });
 
 describe("IDs", () => {
-  it("accepts only real IDs", () => {
-    for (const ok of ["U22", "C24b", "AX1", "ABC10"]) expect(isId(ok)).toBe(true);
-    for (const bad of ["ABCD1", "u1", "U", "22", "U1ab", "Clinic merged into Landing"]) expect(isId(bad)).toBe(false);
+  it("accepts only T and a number", () => {
+    for (const ok of ["T1", "T12", "T100"]) expect(isId(ok)).toBe(true);
+    for (const bad of ["U22", "C24b", "t1", "T", "22", "T1a", "TT1", "Clinic merged into Landing"]) expect(isId(bad)).toBe(false);
   });
 
   it("keeps other bold text in the text", () => {
-    const log = "# Log\n\n- **Clinic merged into Landing** `ux` text here\n- **C24** `ux` real\n";
-    const out = parseChangelog(log, 5);
-    expect(out.map((d) => d.id)).toEqual([null, "C24"]);
-    expect(out[0]).toMatchObject({ title: "Clinic merged into Landing", type: "ux", text: "text here" });
     const b = parseBacklog("## Inbox\n- **Clinic merged into Landing** `ux` text here\n");
     expect(b.cards[0]).toMatchObject({ id: null, type: null, text: "**Clinic merged into Landing** `ux` text here" });
   });
 
-  it("finds the next free number across both files", () => {
-    expect(nextId(duet, duetLog, "C")).toBe("C31");
-    expect(nextId(duet, duetLog, "Q")).toBe("Q15");
-    expect(nextId(duet, duetLog, "Z")).toBe("Z1");
-    expect(idInUse(duet, duetLog, "C30")).toBe(true);
-    expect(idInUse(duet, duetLog, "c28")).toBe(true);
-    expect(idInUse(duet, duetLog, "C99")).toBe(false);
-  });
-
-  it("finds a group's letter", () => {
-    const b = parseBacklog(duet);
-    expect(groupLetter(b, "Look and spacing")).toBe("U");
-    expect(groupLetter(b, "Canvas")).toBe("C");
-    expect(groupLetter(b, "Test reliability")).toBe("Q");
-    expect(groupLetter(b, "Text")).toBeNull();
-    expect(groupLetter(parseBacklog("## Open items\n- [ ] **B1** `bug` a\n- [ ] **B2** `bug` b\n- [ ] **R1** `bug` c\n"), null)).toBe("B");
-    expect(groupLetter(parseBacklog("## Open items\n- loose\n"), null)).toBeNull();
+  it("is one more than the highest T in both files, and never reuses one", () => {
+    expect(nextId(baton, batonLog)).toBe("T11");
+    // The highest is in the changelog.
+    expect(nextId(glaze, glazeLog)).toBe("T14");
+    expect(nextId(doctors, doctorsLog)).toBe("T34");
+    expect(nextId(records, recordsLog)).toBe("T25");
+    expect(nextId("# Backlog\n", null)).toBe("T1");
+    expect(nextId(baton, null)).toBe("T11");
+    expect(idInUse(glaze, glazeLog, "T13")).toBe(true);
+    expect(idInUse(glaze, glazeLog, "t7")).toBe(true);
+    expect(idInUse(glaze, glazeLog, "T99")).toBe(false);
+    // An ID that was dropped stays used.
+    expect(idInUse(baton, batonLog, "T4")).toBe(true);
+    // IDs in a code fence are not used.
+    expect(nextId("# Backlog\n```\n- **T40** `bug` x\n```\n", null)).toBe("T1");
   });
 });
 
 describe("delete, type and triage", () => {
-  it("deletes a card with its notes and nothing else", () => {
-    const src = "## Open items\n\n- [ ] **A1** `feat` one\n  - step a\n- [ ] **A2** `bug` two\n\n## Parked\n";
-    expect(deleteCard(src, byId(src, "A1"))).toBe("## Open items\n\n- [ ] **A2** `bug` two\n\n## Parked\n");
-    expect(deleteCard(deleteCard(src, byId(src, "A1")), byId(deleteCard(src, byId(src, "A1")), "A2"))).toBe("## Open items\n\n## Parked\n");
+  it("deletes a card with its body and nothing else", () => {
+    const src = "## Open items\n\n- **T1** `feat` one\n  step a\n- **T2** `bug` two\n\n## Parked\n";
+    expect(deleteCard(src, byId(src, "T1"))).toBe("## Open items\n\n- **T2** `bug` two\n\n## Parked\n");
+    const one = deleteCard(src, byId(src, "T1"));
+    expect(deleteCard(one, byId(one, "T2"))).toBe("## Open items\n\n## Parked\n");
   });
 
-  it("deletes an Inbox note and the file comes back with addToInbox", () => {
-    const out = deleteCard(duet, byText(duet, "ungroup a frame"));
-    expect(cards(out, "inbox")).toHaveLength(4);
-    keepsOrder(duet, out, [byText(duet, "ungroup a frame").raw]);
+  it("deletes a milestone's item and leaves its heading and goal", () => {
+    const out = deleteCard(records, byId(records, "T17"));
+    expect(out).toContain("### M1 v1\nGoal: A user can pick");
+    expect(ids(out, "open")).not.toContain("T17");
+    expect(layoutGaps(out)).toEqual([]);
   });
 
   it("sets the type, keeping everything else", () => {
-    const c = byId(duet, "S15");
-    const out = setType(duet, c, "bug");
-    expect(byId(out, "S15").raw).toBe(c.raw.replace("`feat`", "`bug`"));
-    keepsOrder(duet, out, [c.raw, byId(out, "S15").raw]);
-    expect(setType(duet, c, "feat")).toBe(duet);
-    const bare = "## Open items\n- [ ] **A1** text\n";
-    expect(setType(bare, byId(bare, "A1"), "ux")).toBe("## Open items\n- [ ] **A1** `ux` text\n");
+    const c = byId(records, "T3");
+    const out = setType(records, c, "bug");
+    expect(byId(out, "T3").raw).toBe(c.raw.replace("`ux`", "`bug`"));
+    keepsOrder(records, out, [c.raw, byId(out, "T3").raw]);
+    expect(setType(records, c, "ux")).toBe(records);
   });
 
-  it("triages an Inbox note to the end of a group", () => {
-    const note = byText(duet, "ungroup a frame");
-    const out = triageCard(duet, note, { id: "C31", type: "feat", group: "Canvas", text: "Ungroup a frame.\nOne step." });
-    expect(cards(out, "inbox")).toHaveLength(4);
-    const c = byId(out, "C31");
-    expect(c).toMatchObject({ group: "Canvas", type: "feat", column: "open", raw: "- [ ] **C31** `feat` Ungroup a frame. One step." });
-    expect(cards(out, "open").map((x) => x.id).slice(4, 10)).toEqual(["C25", "C27", "C28", "C29", "C31", "S15"]);
-    keepsOrder(duet, out, [note.raw, c.raw]);
+  it("offers bug, feat, ux and chore only", () => {
+    expect([...TYPES]).toEqual(["bug", "feat", "ux", "chore"]);
   });
 
-  it("triages before a card in the same group, and ignores a card from another group", () => {
-    const note = byText(duet, "ungroup a frame");
-    const out = triageCard(duet, note, { id: "C31", type: "ux", group: "Canvas", text: "x" }, byId(duet, "C27"));
-    expect(cards(out, "open").map((x) => x.id).slice(4, 8)).toEqual(["C25", "C31", "C27", "C28"]);
-    const other = triageCard(duet, note, { id: "C31", type: "ux", group: "Canvas", text: "x" }, byId(duet, "U22"));
-    expect(cards(other, "open").map((x) => x.id).slice(4, 10)).toEqual(["C25", "C27", "C28", "C29", "C31", "S15"]);
+  it("triages an Inbox item to the end of a milestone, as an item of the new shape", () => {
+    const note = byId(records, "T19");
+    const out = triageCard(records, note, { id: "T25", type: "bug", group: "M1 v1", text: "Fix tonearm edge drop" });
+    expect(ids(out, "inbox")).toEqual(["T18", "T20"]);
+    expect(ids(out, "open").at(-1)).toBe("T25");
+    expect(byId(out, "T25")).toMatchObject({ group: "M1 v1", column: "open", raw: "- **T25** `bug` Fix tonearm edge drop" });
+    expect(byId(out, "T25").body).toContain("Done when: ");
+    expect(layoutGaps(out)).toEqual([]);
   });
 
-  it("keeps notes under the new item", () => {
-    const src = "## Inbox\n- rough idea\n  - detail\n\n## Open items\n- [ ] **B1** `bug` a\n";
-    const out = triageCard(src, byText(src, "rough idea"), { id: "B2", type: "feat", group: null, text: "Rough idea" });
-    expect(out).toBe("## Inbox\n\n## Open items\n- [ ] **B1** `bug` a\n- [ ] **B2** `feat` Rough idea\n  - detail\n");
+  it("triages before a card in the same milestone, and ignores one from another", () => {
+    const note = byId(doctors, "T22");
+    // T22 is not in the Inbox: refused.
+    expect(() => triageCard(doctors, note, { id: "T40", type: "ux", group: null, text: "x" })).toThrow();
+    const rec = byId(records, "T18");
+    const out = triageCard(records, rec, { id: "T25", type: "ux", group: "M1 v1", text: "x y z" }, byId(records, "T4"));
+    expect(ids(out, "open").slice(0, 3)).toEqual(["T2", "T3", "T25"]);
   });
 
   it("writes the triaged body as indented lines in place of the note's own", () => {
-    const src = "## Inbox\n- rough idea\n  - detail\n\n## Open items\n- [ ] **B1** `bug` a\n";
-    const out = triageCard(src, byText(src, "rough idea"), { id: "B2", type: "feat", group: null, text: "Rough idea", body: "Do it.\n\nWhy: detail." });
-    expect(out).toBe("## Inbox\n\n## Open items\n- [ ] **B1** `bug` a\n- [ ] **B2** `feat` Rough idea\n  Do it.\n  Why: detail.\n");
-    expect(byId(out, "B2")).toMatchObject({ text: "Rough idea", body: "Do it.\nWhy: detail." });
-  });
-
-  it("refuses a stale or non-Inbox card", () => {
-    const note = byText(duet, "ungroup a frame");
-    expect(() => triageCard(duet.replace("ungroup", "regroup"), note, { id: "C31", type: "ux", group: "Canvas", text: "x" })).toThrow();
-    expect(() => triageCard(duet, byId(duet, "S15"), { id: "C31", type: "ux", group: "Canvas", text: "x" })).toThrow();
+    const src = "# Backlog\n\n## Inbox\n- **T1** `feat` rough idea\n  detail\n\n## Open items\n- **T2** `bug` a b c\n  x\n  Done when: y.\n";
+    const out = triageCard(src, byId(src, "T1"), { id: "T3", type: "feat", group: null, text: "Rough idea", body: "Do it.\n\nWhy: detail.\nDone when: done." });
+    expect(out).toBe("# Backlog\n\n## Inbox\n\n## Open items\n- **T2** `bug` a b c\n  x\n  Done when: y.\n- **T3** `feat` Rough idea\n  Do it.\n  Why: detail.\n  Done when: done.\n");
   });
 });
 
 describe("triage prompt", () => {
-  it("lists the types, groups, items and recent work", () => {
-    const p = triagePrompt(parseBacklog(duet), duetLog, "make it faster");
+  it("lists the milestones, items and recent work", () => {
+    const p = triagePrompt(parseBacklog(records), recordsLog, "make it faster");
     expect(p).toContain("Inbox note: make it faster");
     expect(p).toContain("3 to 8 words");
-    expect(p).toContain("**Types:**");
-    expect(p).toContain("- Canvas\n  - C25:");
-    expect(p).toContain("Recently done:\n  - Q9:");
-    expect(p).not.toContain("**C25**");
-    for (const l of p.split("\n").filter((l) => l.startsWith("  - C25"))) expect(l.length).toBeLessThan(100);
+    expect(p).toContain("- M1 v1\n  - T2:");
+    expect(p).toContain("Recently done:\n  - T1:");
+    expect(p).not.toContain("**T2**");
+    for (const l of p.split("\n").filter((l) => l.startsWith("  - T2"))) expect(l.length).toBeLessThan(100);
   });
 
-  it("says so when Open has no groups", () => {
-    const p = triagePrompt(parseBacklog("## Open items\n- [ ] **B1** `bug` a\n"), null, "x");
+  it("says so when Open has no milestones", () => {
+    const p = triagePrompt(parseBacklog(duet), null, "x");
     expect(p).toContain("no groups, so group is null");
     expect(p).not.toContain("Recently done");
   });
 
   it("reads and repairs the answer", () => {
-    const ok = parseTriage('{"type":"ux","group":"Canvas","text":" a\\nb ","letter":"C","duplicateOf":"C25"}', ["Canvas", "Text"]);
-    expect(ok).toEqual({ type: "ux", group: "Canvas", model: "sonnet", effort: "medium", text: "a b", body: "", letter: "C", duplicateOf: "C25" });
-    const bad = parseTriage('{"type":"nope","group":"Elsewhere","text":"t","letter":"cc","duplicateOf":"hello"}', ["Canvas"]);
-    expect(bad).toEqual({ type: "feat", group: "Canvas", model: "sonnet", effort: "medium", text: "t", body: "", letter: "X", duplicateOf: null });
-    const titled = parseTriage('{"type":"ux","group":null,"title":" Short\\ntitle ","body":"  one\\n\\n two ","letter":"C","duplicateOf":null}', []);
+    const ok = parseTriage('{"type":"ux","group":"M1 v1","text":" a\\nb ","duplicateOf":"T2"}', ["M1 v1", "M2 x"]);
+    expect(ok).toEqual({ type: "ux", group: "M1 v1", model: "sonnet", effort: "medium", text: "a b", body: "", duplicateOf: "T2" });
+    const bad = parseTriage('{"type":"ax","group":"Elsewhere","text":"t","duplicateOf":"hello"}', ["M1 v1"]);
+    expect(bad).toEqual({ type: "feat", group: "M1 v1", model: "sonnet", effort: "medium", text: "t", body: "", duplicateOf: null });
+    const titled = parseTriage('{"type":"ux","group":null,"title":" Short\\ntitle ","body":"  one\\n\\n two ","duplicateOf":null}', []);
     expect(titled).toMatchObject({ text: "Short title", body: "one\ntwo" });
-    expect(parseTriage('{"type":"bug","group":"Canvas","text":"t","letter":"B","duplicateOf":null}', []).group).toBeNull();
+    expect(parseTriage('{"type":"bug","group":"M1 v1","text":"t","duplicateOf":null}', []).group).toBeNull();
   });
 
   it("escapes a body line that would open a code fence", () => {
-    const src = "## Open items\n\n- [ ] **A1** `feat` One\n- [ ] **A2** `feat` Two\n";
+    const src = "## Open items\n\n- **T1** `feat` One\n- **T2** `feat` Two\n";
     const b = parseBacklog(src);
     const out = editCard(src, b.cards[0], "One", "see:\n```ts\ncode\n~~~");
-    const after = parseBacklog(out);
-    expect(after.cards.map((c) => c.id)).toEqual(["A1", "A2"]);
+    expect(parseBacklog(out).cards.map((c) => c.id)).toEqual(["T1", "T2"]);
     expect(out).toContain("  \\```ts\n");
     expect(out).toContain("  \\~~~\n");
   });
@@ -334,131 +489,126 @@ describe("triage prompt", () => {
 
 describe("model and effort", () => {
   it("reads the model and effort from triage and repairs them", () => {
-    const ok = parseTriage('{"type":"bug","group":null,"title":"t","letter":"B","duplicateOf":null,"model":"opus","effort":"high"}', []);
+    const ok = parseTriage('{"type":"bug","group":null,"title":"t","duplicateOf":null,"model":"opus","effort":"high"}', []);
     expect(ok).toMatchObject({ model: "opus", effort: "high" });
     expect(parseTriage('{"type":"bug","title":"t","model":"gpt","effort":"max"}', [])).toMatchObject({ model: "sonnet", effort: "medium" });
     expect(repairSetting("haiku", undefined)).toEqual({ model: "haiku", effort: "medium" });
-    expect(triagePrompt(parseBacklog(duet), duetLog, "x")).toContain("haiku with low effort");
+    expect(triagePrompt(parseBacklog(records), recordsLog, "x")).toContain("haiku with low effort");
   });
 
   it("finds a stored setting without regard to case and labels it", () => {
-    expect(settingFor({ U22: { model: "opus", effort: "high" } }, "u22")).toEqual({ model: "opus", effort: "high", explicit: true });
-    expect(settingFor({ U22: { model: "haiku" } }, "U22")).toEqual({ model: "haiku", effort: "medium", explicit: true });
-    expect(settingFor({}, "U22")).toEqual({ model: "sonnet", effort: "medium", explicit: false });
-    const withDefault = { "*": { model: "haiku", effort: "low" }, U22: { model: "opus" } } as const;
-    expect(settingFor(withDefault, "U23")).toEqual({ model: "haiku", effort: "low", explicit: false });
-    expect(settingFor(withDefault, "U22")).toEqual({ model: "opus", effort: "low", explicit: true });
+    expect(settingFor({ T22: { model: "opus", effort: "high" } }, "t22")).toEqual({ model: "opus", effort: "high", explicit: true });
+    expect(settingFor({ T22: { model: "haiku" } }, "T22")).toEqual({ model: "haiku", effort: "medium", explicit: true });
+    expect(settingFor({}, "T22")).toEqual({ model: "sonnet", effort: "medium", explicit: false });
+    const withDefault = { "*": { model: "haiku", effort: "low" }, T22: { model: "opus" } } as const;
+    expect(settingFor(withDefault, "T23")).toEqual({ model: "haiku", effort: "low", explicit: false });
+    expect(settingFor(withDefault, "T22")).toEqual({ model: "opus", effort: "low", explicit: true });
     expect(projectSetting(withDefault)).toEqual({ model: "haiku", effort: "low" });
     expect(projectSetting({})).toEqual({ model: "sonnet", effort: "medium" });
     expect(settingLabel("sonnet", "medium")).toBe("Sonnet \u00b7 medium");
   });
 
   it("asks only about Open cards that have an ID and no setting", () => {
-    const b = parseBacklog(duet);
+    const b = parseBacklog(records);
     const all = unsetCards(b, {});
-    expect(all.map((c) => c.id)).toEqual(cards(duet, "open").filter((c) => c.id).map((c) => c.id));
-    expect(unsetCards(b, { U22: { model: "opus" } }).map((c) => c.id)).not.toContain("U22");
-    expect(unsetCards(b, {}, (c) => c.id === "U23").map((c) => c.id)).not.toContain("U23");
+    expect(all.map((c) => c.id)).toEqual(cards(records, "open").map((c) => c.id));
+    expect(unsetCards(b, { T2: { model: "opus" } }).map((c) => c.id)).not.toContain("T2");
+    expect(unsetCards(b, {}, (c) => c.id === "T3").map((c) => c.id)).not.toContain("T3");
     const p = suggestPrompt(all.slice(0, 2));
-    expect(p).toContain("- U22:");
+    expect(p).toContain("- T2:");
     expect(p).toContain("opus with high effort");
   });
 
   it("tells the model never to suggest fable", () => {
     expect(MODEL_RULE).toContain("Never suggest fable: it is chosen by hand only.");
     expect(suggestPrompt([])).toContain("Never suggest fable");
-    expect(triagePrompt(parseBacklog(duet), duetLog, "x")).toContain("Never suggest fable");
+    expect(triagePrompt(parseBacklog(records), recordsLog, "x")).toContain("Never suggest fable");
   });
 
   it("adds the project's accepted rules to the Suggest prompt, naming the card's type", () => {
     const rule: AcceptedRule = { itemType: "bug", from: "haiku", to: "sonnet", runs: 9, failed: 4, at: 1 };
-    const board = parseBacklog("## Open items\n- [ ] **B1** `bug` Crash on save\n- [ ] **F1** `feat` New thing\n");
+    const board = parseBacklog("## Open items\n- **T1** `bug` Crash on save\n- **T2** `feat` New thing\n");
     const open = board.cards.filter((c) => c.column === "open");
     const line = "This project's results: for `bug` items use sonnet, not haiku (4 of 9 runs on haiku failed).";
     const p = suggestPrompt(open, [rule]);
     expect(p).toContain(line);
-    expect(p).toContain("- B1: (bug) Crash on save");
+    expect(p).toContain("- T1: (bug) Crash on save");
     expect(p.indexOf(MODEL_RULE)).toBeLessThan(p.indexOf(line));
     expect(suggestPrompt(open)).not.toContain("This project's results");
-    expect(suggestPrompt(open, [])).not.toContain(line);
-    const t = triagePrompt(parseBacklog(duet), duetLog, "x", [rule, { ...rule, itemType: "feat", from: "opus", to: "sonnet", runs: 6, failed: 0 }]);
+    const t = triagePrompt(parseBacklog(records), recordsLog, "x", [rule, { ...rule, itemType: "feat", from: "opus", to: "sonnet", runs: 6, failed: 0 }]);
     expect(t).toContain(line);
     expect(t).toContain("for `feat` items use sonnet, not opus (all 6 runs on opus passed).");
-    expect(triagePrompt(parseBacklog(duet), duetLog, "x")).not.toContain("This project's results");
   });
 
   it("keeps only the IDs asked about and repairs each answer", () => {
-    const json = '{"items":[{"id":"u22","model":"haiku","effort":"low"},{"id":"ZZ9","model":"opus","effort":"high"},{"id":"U23","model":"x","effort":"high"}]}';
-    expect(parseSuggestions(json, ["U22", "U23"])).toEqual({
-      U22: { model: "haiku", effort: "low" },
-      U23: { model: "sonnet", effort: "high" },
+    const json = '{"items":[{"id":"t2","model":"haiku","effort":"low"},{"id":"ZZ9","model":"opus","effort":"high"},{"id":"T3","model":"x","effort":"high"}]}';
+    expect(parseSuggestions(json, ["T2", "T3"])).toEqual({
+      T2: { model: "haiku", effort: "low" },
+      T3: { model: "sonnet", effort: "high" },
     });
-    expect(parseSuggestions("{}", ["U22"])).toEqual({});
+    expect(parseSuggestions("{}", ["T2"])).toEqual({});
   });
 });
 
 describe("saveCard", () => {
-  const src = "## Open items\n\n### Canvas\n\n- [ ] **C1** `feat` One\n  body one\n- [ ] **C2** `bug` Two\n\n### Text\n\n- [ ] **T1** `ux` Three\n";
+  const src =
+    "# Backlog\n\n## Open items\n\n### M1 v1\nGoal: one.\n- **T1** `feat` One\n  body one\n  Done when: a.\n- **T2** `bug` Two\n  body\n  Done when: b.\n\n### M2 Next\nGoal: two.\n- **T3** `ux` Three\n  body\n  Done when: c.\n";
 
-  it("applies title, body, type and group in one pass", () => {
-    const c = byId(src, "C1");
-    const out = saveCard(src, c, { title: "Uno", body: "line a\nline b", type: "ux", group: "Text" });
-    const after = cards(out);
-    expect(after.map((x) => x.id)).toEqual(["C2", "T1", "C1"]);
-    const moved = byId(out, "C1");
-    expect(moved).toMatchObject({ text: "Uno", type: "ux", group: "Text", body: "line a\nline b" });
-    expect(parseBacklog(out).cards.length).toBe(3);
+  it("applies title, body, type and milestone in one pass", () => {
+    const c = byId(src, "T1");
+    const out = saveCard(src, c, { title: "Uno", body: "line a\nline b\nDone when: z.", type: "ux", group: "M2 Next" });
+    expect(cards(out).map((x) => x.id)).toEqual(["T2", "T3", "T1"]);
+    expect(byId(out, "T1")).toMatchObject({ text: "Uno", type: "ux", group: "M2 Next", body: "line a\nline b\nDone when: z." });
+    expect(layoutGaps(out, false)).toEqual([]);
+  });
+
+  it("moves to the items with no milestone with a null group", () => {
+    const out = saveCard(src, byId(src, "T3"), { title: "Three", body: byId(src, "T3").body, group: null });
+    expect(byId(out, "T3").group).toBeNull();
+    expect(out.indexOf("- **T3**")).toBeLessThan(out.indexOf("### M1 v1"));
+    expect(layoutGaps(out, false)).toEqual([]);
   });
 
   it("changes nothing when nothing changed", () => {
-    const c = byId(src, "C2");
+    const c = byId(src, "T2");
     expect(saveCard(src, c, { title: c.text, body: c.body, type: c.type!, group: c.group })).toBe(src);
   });
 
   it("leaves the body alone when asked and refuses a stale card", () => {
-    const c = byId(src, "C1");
-    expect(byId(saveCard(src, c, { title: "Uno", body: "ignored" }, false), "C1").body).toBe("body one");
+    const c = byId(src, "T1");
+    expect(byId(saveCard(src, c, { title: "Uno", body: "ignored" }, false), "T1").body).toBe("body one\nDone when: a.");
     expect(() => saveCard(src.replace("One", "Won"), c, { title: "x", body: "" })).toThrow("stale card");
   });
 });
 
 describe("every Done line", () => {
-  it("keeps every top-level line of Baton's changelog, each with its own stable key", () => {
-    const done = parseChangelog(batonLog, Infinity);
-    const bullets = batonLog.split("\n").filter((l) => /^[-*+] /.test(l)).length;
+  it("keeps every line of Doctors' changelog, each with its own stable key", () => {
+    const done = parseChangelog(doctorsLog, Infinity);
+    const bullets = doctorsLog.split("\n").filter((l) => l.startsWith("- ")).length;
     expect(done.length).toBe(bullets);
-    expect(done.length).toBeGreaterThanOrEqual(45);
+    expect(done.length).toBeGreaterThanOrEqual(25);
     expect(new Set(done.map((d) => d.ratingKey)).size).toBe(done.length);
-    expect(doneStats(batonLog).total).toBe(done.length);
   });
 
-  it("reads the type, the commit and the key of a line with no ID", () => {
-    const log = "## 2026-12-06\n- `bug` After a limit the retry knows. 412d69b\n- `feat` Fable is an option. 78d7bcd\n- Plain line with a PR #42\n- Plain line\n  - a note under it\n";
+  it("reads a landed line as ID, type, title and sentence, and a dropped line as why", () => {
+    const log = "# Changelog\n\n## Unreleased\n- **T9** `bug` Fix: the thing: it works.\n- **T5** dropped: not needed.\n\n## 1.0 (2026-12-20)\n- **T2** `feat` Short title: one sentence.\n  - a note under it\n- not an entry\n";
     const out = parseChangelog(log, Infinity);
-    expect(out).toHaveLength(4);
-    expect(out[0]).toMatchObject({ id: null, type: "bug", commit: "412d69b", ratingKey: "commit:412d69b" });
-    expect(out[2]).toMatchObject({ type: null, commit: "#42", ratingKey: "commit:#42" });
-    expect(out[3].commit).toBeNull();
-    expect(out[3].ratingKey).toMatch(/^line:[0-9a-f]{8}$/);
+    expect(out).toHaveLength(3);
+    expect(out[0]).toMatchObject({ id: "T9", type: "bug", title: "Fix", text: "the thing: it works.", heading: "Unreleased", dropped: false });
+    expect(out[1]).toMatchObject({ id: "T5", type: null, title: null, text: "not needed.", dropped: true });
+    expect(out[2]).toMatchObject({ id: "T2", heading: "1.0 (2026-12-20)", ratingKey: "T2" });
   });
 
-  it("an older line with a repeated ID falls back to its commit", () => {
-    const keys = parseChangelog("- **B1** the board UI. cf3a0d1\n- **B1** Tauri scaffold. d45de06\n", Infinity).map((d) => d.ratingKey);
-    expect(keys).toEqual(["B1", "commit:d45de06"]);
-  });
-
-  it("an ID wins, and a commit shared by two lines falls back to the text", () => {
-    const log = "- **R4** `feat` Items at once. 2202928\n- `bug` Blocked item runs again. 2202928\n- `bug` Another on the same commit. 2202928\n";
-    const keys = parseChangelog(log, Infinity).map((d) => d.ratingKey);
-    expect(keys[0]).toBe("R4");
-    expect(keys[1]).toBe("commit:2202928");
-    expect(keys[2]).toMatch(/^line:/);
+  it("an ID that appears twice falls back to the text for the older line", () => {
+    const keys = parseChangelog("## Unreleased\n- **T1** `bug` One: a.\n- **T1** `bug` One: b.\n", Infinity).map((d) => d.ratingKey);
+    expect(keys[0]).toBe("T1");
+    expect(keys[1]).toMatch(/^line:[0-9a-f]{8}$/);
   });
 
   it("keys stay the same when lines are added above", () => {
-    const log = "- `bug` One. abc1234\n- Two\n";
+    const log = "## Unreleased\n- **T1** `bug` One: a.\n";
     const before = parseChangelog(log, Infinity).map((d) => d.ratingKey);
-    const after = parseChangelog("- **Z1** new\n" + log, Infinity).map((d) => d.ratingKey);
+    const after = parseChangelog("## Unreleased\n- **T2** `bug` Two: b.\n- **T1** `bug` One: a.\n", Infinity).map((d) => d.ratingKey);
     expect(after.slice(1)).toEqual(before);
   });
 });
@@ -467,25 +617,29 @@ describe("doneStats", () => {
   const log = [
     "# Changelog",
     "",
-    "## 2026-12-05",
-    "- **A3** `bug` Three. abc1235",
-    "- **Journey pages** `feat` Two. abc1234",
+    "## Unreleased",
+    "- **T9** `bug` Nine: n.",
+    "- **T8** dropped: no.",
     "",
-    "## 2026-12-01",
-    "- **A1** `bug` One. abc1230",
+    "## 1.1 (2026-12-05)",
+    "- **T3** `bug` Three: a.",
+    "- **T2** `feat` Two: b.",
+    "",
+    "## 1.0 (2026-12-01)",
+    "- **T1** `bug` One: c.",
     "  - not an entry",
-    "- a line with no ID or title",
     "",
-    "## 2026-11-20",
-    "- **A0** `chore` Old. abc1200",
+    "## 0.9 (2026-11-20)",
+    "- **T0** `chore` Old: d.",
   ].join("\n");
 
-  it("counts every entry, today's, and the last seven days'", () => {
-    expect(doneStats(log, new Date(2026, 11, 5, 12))).toEqual({ total: 5, today: 2, week: 4 });
+  it("counts every entry, today's, and the last seven days' by the dates of the version headings", () => {
+    expect(doneStats(log, new Date(2026, 11, 5, 12))).toEqual({ total: 6, today: 2, week: 3 });
   });
 
-  it("counts nothing as today on a day without a heading, and drops days older than a week", () => {
-    expect(doneStats(log, new Date(2026, 11, 9, 12))).toEqual({ total: 5, today: 0, week: 2 });
+  it("counts nothing as today on a day without a version, and drops versions older than a week", () => {
+    expect(doneStats(log, new Date(2026, 11, 9, 12))).toEqual({ total: 6, today: 0, week: 2 });
+    expect(doneStats(log, new Date(2026, 11, 20, 12))).toEqual({ total: 6, today: 0, week: 0 });
   });
 
   it("is zero for an empty file", () => {

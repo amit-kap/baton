@@ -22,15 +22,15 @@ ${open.join("\n")}
 
 describe("worst-case data", () => {
   it("parses 200 items in order", () => {
-    const items = Array.from({ length: 200 }, (_, i) => `- [ ] **S${i + 1}** \`feat\` Item ${i + 1}`);
+    const items = Array.from({ length: 200 }, (_, i) => `- **T${i + 1}** \`feat\` Item ${i + 1}`);
     const open = parseBacklog(backlog(items)).cards.filter((c) => c.column === "open");
     expect(open).toHaveLength(200);
-    expect(open[199].id).toBe("S200");
+    expect(open[199].id).toBe("T200");
     expect(new Set(open.map((c) => c.key)).size).toBe(200);
   });
 
   it("keeps long, RTL, mixed and emoji text whole", () => {
-    const src = backlog([`- [ ] **S1** \`ux\` ${long}`, `- [ ] **S2** \`fix\` ${mixed}`, `- [ ] **S3** \`fix\` ${url}`]);
+    const src = backlog([`- **T1** \`ux\` ${long}`, `- **T2** \`bug\` ${mixed}`, `- **T3** \`bug\` ${url}`]);
     const b = parseBacklog(src);
     const open = b.cards.filter((c) => c.column === "open");
     expect(open.map((c) => c.text)).toEqual([long, mixed, url]);
@@ -39,7 +39,7 @@ describe("worst-case data", () => {
   });
 
   it("handles items with missing fields", () => {
-    const b = parseBacklog(backlog(["- [ ] **S1**", "- [ ] plain text, no id or type", "- [ ]"]));
+    const b = parseBacklog(backlog(["- **T1**", "- plain text, no id or type", "-"]));
     const open = b.cards.filter((c) => c.column === "open");
     for (const c of open) {
       expect(typeof c.text).toBe("string");
@@ -54,7 +54,8 @@ describe("worst-case data", () => {
   });
 
   it("adds a Hebrew note with emoji to the Inbox unchanged", () => {
-    const out = addToInbox(backlog([]), `${hebrew} 🚀`);
-    expect(parseBacklog(out).cards.some((c) => c.column === "inbox" && c.text === `${hebrew} 🚀`)).toBe(true);
+    const out = addToInbox(backlog([]), null, { type: "feat", title: `${hebrew} 🚀`, body: mixed, doneWhen: hebrew });
+    const added = parseBacklog(out).cards.find((c) => c.column === "inbox" && c.id === "T1");
+    expect(added).toMatchObject({ text: `${hebrew} 🚀`, body: `${mixed}\nDone when: ${hebrew}` });
   });
 });

@@ -60,6 +60,7 @@ textarea {
 [data-status="wip"] { --status: var(--status-progress); }
 [data-status="done"] { --status: var(--status-done); }
 [data-status="needs"] { --status: var(--status-attention); }
+[data-status="parked"] { --status: var(--status-neutral); }
 [data-status="error"] { --status: var(--status-error); }
 
 /* ----- work in progress ----- */

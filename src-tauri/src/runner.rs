@@ -808,13 +808,13 @@ fn commit_identity(project: &Path) -> Vec<String> {
     vec!["-c".into(), format!("user.name={name}"), "-c".into(), format!("user.email={email}")]
 }
 
-/// Park the item: WIP on its branch, worktree gone, card in Needs input with the question.
+/// Park the item: WIP on its branch, worktree gone, a `Question:` line on the item (it stays in Open items). T9
 fn to_needs_input(project: &Path, p: &Paths, id: &str, question: &str) -> Result<Outcome, String> {
     park(project, p, id);
     let q = question.replace('\n', " ");
     let q = if q.trim().is_empty() { "The run stopped without a question; see the run log.".to_string() } else { q };
     backlog_commit(project, &format!("{id}: needs input (Baton)"), |src| {
-        bookkeeping::move_item(src, id, "Needs input", Some(&format!("Question: {q}")))
+        bookkeeping::add_note(src, id, &format!("Question: {q}"))
     })?;
     Ok(Outcome::NeedsInput { question: q })
 }

@@ -21,68 +21,87 @@ const scene = new URLSearchParams(location.search).get("scene") ?? "";
 
 const ROOT = "/mock/Projects/Develop";
 
-const DUET_BACKLOG = `# Duet: backlog
+const DUET_BACKLOG = `# Backlog
 
 ## Inbox
-- The colour picker jumps when I switch from solid to gradient near the bottom of the window
-- Export a frame as SVG
+- **T31** \`bug\` Color picker jumps on kind switch
+  The colour picker jumps when I switch from solid to gradient near the bottom of the window.
+  Done when: the picker keeps its place when the fill kind changes.
+- **T32** \`feat\` Export a frame as SVG
   Paper has it and I miss it. Needs the text to stay as text.
-- כפתור "שכפל" לא עובד על קבוצה
+  Done when: a frame exports as an SVG with live text.
+- **T33** \`bug\` כפתור "שכפל" לא עובד על קבוצה
+  The duplicate button does nothing on a group.
+  Done when: duplicating a group makes a copy.
 
 ## Open items
+- **T25** \`bug\` Dragged node lands under later siblings
+  The drag lift still leaves a dragged node under later siblings when its stacking-context frame has no position.
+  Done when: a drag keeps the node on top.
+- **T26** \`bug\` Flex on an imported image does nothing
+  Adding flex to an imported image has no effect.
+  Done when: flex on an imported image lays it out.
 
-### Canvas
-- [ ] **C25** \`bug\` Dragged node lands under later siblings
-  The drag lift still leaves a dragged node under later siblings when its
-  stacking-context frame has no position. Done when a drag keeps the node on top.
-- [ ] **C27** \`bug\` Flex on an imported image does nothing
-- [ ] **C28** \`feat\` A line primitive
-  A tool that draws a straight line. May instead wait for L4 (pen and vector editing).
-- [ ] **C29** \`ux\` Marquee select inside a frame
-- A raw line someone typed into Open by hand
+### M1 v1
+Goal: A designer can draw, edit and export a frame.
+- **T27** \`feat\` A line primitive
+  A tool that draws a straight line. May instead wait for the pen tool.
+  Done when: the line tool draws a straight line on the canvas.
+- **T28** \`ux\` Marquee select inside a frame
+  Dragging inside a frame selects the nodes it touches.
+  Done when: a marquee inside a frame selects its nodes.
+- **T29** \`ux\` Keep Pages collapsed while the file is open
+  The Pages list opens again after every edit.
+  Done when: a collapsed Pages list stays collapsed while the file is open.
+  Question: Should the collapsed state also survive closing the file? Options: Yes, store it in the file / No, per session only.
+- **T30** \`bug\` Fill picker jumps on kind switch
+  The fill picker moves when the kind changes.
+  Done when: the picker stays in place.
+  Question: Verify failed twice: \`pnpm verify\` exits 1 in canvas.spec.ts. Want me to try once more with Opus, or will you look?
 
-### Settings and files
-- [ ] **S15** \`feat\` Sort Home by last updated or A to Z
-- [ ] **S18** \`ax\` Let agents pick the file thumbnail over MCP
-- [ ] **S19** \`chore\` Drop the old autosave path
-
-## In progress
-- [ ] **T4** \`bug\` Text caret jumps to the end after an undo
-
-## Needs input
-- [ ] **U23** \`ux\` Keep Pages collapsed while the file is open
-  - Question: Should the collapsed state also survive closing the file? Options: Yes, store it in the file / No, per session only.
-- [ ] **U25** \`bug\` Fill picker jumps on kind switch
-  - Question: Verify failed twice: \`pnpm verify\` exits 1 in canvas.spec.ts. Want me to try once more with Opus, or will you look?
+### M2 Sharing
+Goal: Two people can work in one file.
+- **T34** \`feat\` Share a file by link
+  A link opens the file read only.
+  Done when: the link opens the file in a browser.
 
 ## Parked
-- Replace the old theme editor.
+- **T35** \`feat\` Replace the old theme editor
+  The old editor is still in the Theme tab.
+  Done when: the new editor replaces it.
 `;
 
-const DUET_CHANGELOG = `# Duet: changelog
+const DUET_CHANGELOG = `# Changelog
+
+## Unreleased
+- **T24** \`bug\` Snap lines stay after a cancelled drag: they are cleared on Escape.
+- **T23** dropped: the line height work moved into the text item.
+- **T21** \`ux\` Wider hit area on the layer chevron: 24 px instead of 16.
 
 ## 1.3 (2026-12-04)
-- **C24** \`bug\` Snap lines stay after a cancelled drag: they are cleared on Escape. #3f2a91c
-- **U21** \`ux\` Wider hit area on the layer chevron: 24 px instead of 16. #a81c0de
-- **S14** \`feat\` Recent files on Home: the last eight, newest first. #77b1e02
-- **T3** \`bug\` Line height reset on paste: pasted text keeps the node's line height. #c0ffee1
-- **A9** \`ax\` MCP get_tree_summary returns layer names. #1d2e3f4
-- **Journey pages** \`feat\` A page per flow, linked from the layer list.
+- **T14** \`feat\` Recent files on Home: the last eight, newest first.
+- **T13** \`bug\` Line height reset on paste: pasted text keeps the node's line height.
 `;
 
-const BATON_BACKLOG = `# Baton: backlog
+const BATON_BACKLOG = `# Backlog
 
 ## Inbox
-- [ ] **L1** \`feat\` Record every item run and project event
+- **T9** \`feat\` Record every item run and project event
   At the end of every item run, on every exit path, append one JSON line to runs.jsonl.
+  Done when: a run leaves one line in runs.jsonl.
 
 ## Open items
 
-### UI v2
-- [ ] **V4** \`ux\` Rebuild the projects sidebar
-- [ ] **V5** \`ux\` Top bar and counters row
+### M1 v1
+Goal: I can see each project as a board and press Start.
+- **T4** \`ux\` Rebuild the projects sidebar
+  The sidebar lists every project with its state.
+  Done when: the sidebar shows each project's state.
+- **T5** \`ux\` Top bar and counters row
+  The top bar shows the branch and the counters.
+  Done when: the top bar shows both.
 
-## Needs input
+## Parked
 `;
 
 const EMPTY_BACKLOG = `# Backlog
@@ -90,14 +109,16 @@ const EMPTY_BACKLOG = `# Backlog
 ## Inbox
 
 ## Open items
+
+## Parked
 `;
 
 const boards: Record<string, { backlog: string | null; changelog: string | null; branch: string | null; build?: number | null }> = {
   [`${ROOT}/duet`]: { backlog: DUET_BACKLOG, changelog: DUET_CHANGELOG, branch: "main", build: 412 },
-  [`${ROOT}/baton`]: { backlog: BATON_BACKLOG, changelog: "# Baton: changelog\n\n- **D5** `ux` Keyboard-opened dialogs appear instantly. #44b9f3a\n", branch: "ui-v2" },
+  [`${ROOT}/baton`]: { backlog: BATON_BACKLOG, changelog: "# Changelog\n\n## Unreleased\n- **T3** `ux` Keyboard-opened dialogs appear instantly: they skip the fade.\n", branch: "ui-v2" },
   [`${ROOT}/glaze`]: { backlog: EMPTY_BACKLOG, changelog: null, branch: "main" },
-  [`${ROOT}/monocle`]: { backlog: DUET_BACKLOG.replace(/U23|U25/g, "M1").replace("## In progress\n- [ ] **T4** `bug` Text caret jumps to the end after an undo\n", ""), changelog: DUET_CHANGELOG, branch: "main" },
-  [`${ROOT}/personal-website`]: { backlog: EMPTY_BACKLOG.replace("## Open items\n", "## Open items\n- [ ] **W1** `feat` Case study page for Duet\n- [ ] **W2** `ux` Hero video poster frame\n"), changelog: null, branch: "feature/a-very-long-branch-name-that-keeps-going" },
+  [`${ROOT}/monocle`]: { backlog: DUET_BACKLOG, changelog: DUET_CHANGELOG, branch: "main" },
+  [`${ROOT}/personal-website`]: { backlog: EMPTY_BACKLOG.replace("## Open items\n", "## Open items\n- **T1** `feat` Case study page for Duet\n  A page that tells how Duet was built.\n  Done when: the page is live.\n- **T2** `ux` Hero video poster frame\n  The hero shows a blank frame before the video loads.\n  Done when: a poster frame shows first.\n"), changelog: null, branch: "feature/a-very-long-branch-name-that-keeps-going" },
   [`${ROOT}/doctors-template-website`]: { backlog: null, changelog: null, branch: null },
 };
 
@@ -165,8 +186,8 @@ function finish(path: string, id: string) {
   const card = parseBacklog(b.backlog).cards.find((c) => c.id === id);
   if (!card) return;
   b.backlog = deleteCard(b.backlog, card);
-  const line = `- **${id}** \`${card.type ?? "feat"}\` ${card.text}: landed by the mock runner. #0000000\n`;
-  b.changelog = (b.changelog ?? "# Changelog\n\n").replace(/\n- /, `\n${line}- `);
+  const line = `- **${id}** \`${card.type ?? "feat"}\` ${card.text}: landed by the mock runner.\n`;
+  b.changelog = (b.changelog ?? "# Changelog\n\n## Unreleased\n").replace(/## Unreleased\n/, `## Unreleased\n${line}`);
   if (!b.changelog.includes(line)) b.changelog += line;
   void emit("board-changed", path);
 }
@@ -219,13 +240,13 @@ function seed() {
   duet.mode = "running";
   duet.maxItems = 2;
   setRunning(duet, [
-    { itemId: "C25", phase: "agent", detail: DETAILS[2], attempt: 2, startedAt: now() - 60 * 14 },
-    { itemId: "C27", phase: "verify", detail: "", attempt: 1, startedAt: now() - 60 * 3 },
+    { itemId: "T25", phase: "agent", detail: DETAILS[2], attempt: 2, startedAt: now() - 60 * 14 },
+    { itemId: "T26", phase: "verify", detail: "", attempt: 1, startedAt: now() - 60 * 3 },
   ]);
   timers[duet.path] = setInterval(() => tick(duet.path), 4000);
   const monocle = stateOf(`${ROOT}/monocle`);
   monocle.mode = "blocked";
-  monocle.blockedItem = "C24";
+  monocle.blockedItem = "T24";
   monocle.message = "Your folder has uncommitted changes in src/app.ts";
   const web = stateOf(`${ROOT}/personal-website`);
   web.mode = "waitingLimit";
@@ -246,10 +267,10 @@ let config: Config = { schemaVersion: 1, maxParallel: 2, fiveHourHold: 85, weekl
 // ---------- stores ----------
 
 const models: Record<string, Record<string, { model?: string; effort?: string }>> = {
-  [`${ROOT}/duet`]: { "*": { model: "sonnet", effort: "medium" }, C25: { model: "opus", effort: "high" }, S19: { model: "haiku", effort: "low" } },
+  [`${ROOT}/duet`]: { "*": { model: "sonnet", effort: "medium" }, T25: { model: "opus", effort: "high" }, T35: { model: "haiku", effort: "low" } },
 };
 const created: Record<string, Record<string, number>> = {
-  [`${ROOT}/duet`]: { C25: now() - 86400 * 3, C27: now() - 86400 * 2, C28: now() - 3600 * 30, C29: now() - 3600 * 5, S15: now() - 86400 * 12, U23: now() - 86400 * 4, U25: now() - 86400, T4: now() - 86400 * 6, C24: now() - 86400 * 8 },
+  [`${ROOT}/duet`]: { T25: now() - 86400 * 3, T26: now() - 86400 * 2, T27: now() - 3600 * 30, T28: now() - 3600 * 5, T34: now() - 86400 * 12, T29: now() - 86400 * 4, T30: now() - 86400, T4: now() - 86400 * 6, T24: now() - 86400 * 8 },
 };
 const updated: Record<string, Record<string, Stamp>> = {};
 const ratings: Record<string, Ratings> = {};
@@ -273,17 +294,17 @@ const mondayOf = (t: number) => {
 
 const QUESTIONS: [string, string, string, string, string | null, string | null, number | null][] = [
   // project folder, item, cause, question, how, answer, wait minutes
-  ["duet", "U23", "agent_question", "Should the collapsed state also survive closing the file?", null, null, null],
-  ["duet", "U25", "verify_failed", "Verify failed twice: pnpm verify exits 1 in canvas.spec.ts. Try once more with Opus?", null, null, null],
-  ["duet", "C25", "agent_question", "Keep the lift for frames without a position, or add one?", "answered_in_app", "Add position: relative.", 42],
-  ["duet", "C27", "conflict", "The work conflicts with newer changes on main.", "edited_by_hand", "Rebased by hand.", 190],
-  ["duet", "S15", "agent_question", "Sort Home by last updated: newest first or oldest first?", "answered_in_app", "Newest first.", 18],
+  ["duet", "T29", "agent_question", "Should the collapsed state also survive closing the file?", null, null, null],
+  ["duet", "T30", "verify_failed", "Verify failed twice: pnpm verify exits 1 in canvas.spec.ts. Try once more with Opus?", null, null, null],
+  ["duet", "T25", "agent_question", "Keep the lift for frames without a position, or add one?", "answered_in_app", "Add position: relative.", 42],
+  ["duet", "T26", "conflict", "The work conflicts with newer changes on main.", "edited_by_hand", "Rebased by hand.", 190],
+  ["duet", "T34", "agent_question", "Sort Home by last updated: newest first or oldest first?", "answered_in_app", "Newest first.", 18],
   ["duet", "S18", "install_failed", "Install failed: ERR_PNPM_FETCH_404 on a private package.", "parked", null, 1500],
   ["duet", "T4", "verify_failed", "Verify failed (exit 1): caret.spec.ts times out.", "answered_in_app", "Retry with Opus.", 65],
-  ["duet", "C28", "agent_question", "Should the line tool snap to 45 degrees by default?", "answered_in_app", "Only with Shift.", 7],
-  ["duet", "C29", "guard", "Touches package.json. Merge it by hand if that is intended.", "done_by_hand", null, 320],
-  ["duet", "S19", "agent_question", "Is the old autosave path still read by the migration?", "obsolete", null, 2880],
-  ["duet", "C24", "crash", "The run failed twice: the agent exited with code 1.", "answered_in_app", "Try again.", 12],
+  ["duet", "T27", "agent_question", "Should the line tool snap to 45 degrees by default?", "answered_in_app", "Only with Shift.", 7],
+  ["duet", "T28", "guard", "Touches package.json. Merge it by hand if that is intended.", "done_by_hand", null, 320],
+  ["duet", "T35", "agent_question", "Is the old autosave path still read by the migration?", "obsolete", null, 2880],
+  ["duet", "T24", "crash", "The run failed twice: the agent exited with code 1.", "answered_in_app", "Try again.", 12],
   ["duet", "C23", "agent_question", "Which icon set should the marquee button use?", "removed_by_hand", null, 4300],
   ["baton", "D4", "agent_question", "Show the rating on narrow cards too?", "answered_in_app", "Yes.", 25],
   ["baton", "D6", "verify_failed", "Verify failed (exit 101): a Rust test panics in runlog.", "answered_in_app", "Fix the test.", 90],

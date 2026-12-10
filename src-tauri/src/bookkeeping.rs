@@ -1,16 +1,21 @@
 //! Line-preserving edits of a project's `backlog.md`, `changelog.md` and
 //! concept header, for the agent runner.
 //!
-//! Every function splices only the affected lines. Prose, other sections,
+//! The layout is Develop/AGENTS.md section 3: `## Inbox`, `## Open items`
+//! (with `### M<n> <name>` milestones, each with a `Goal:` line) and
+//! `## Parked`; an item is `- **T12** \`bug\` Title` with an indented body
+//! that holds `Done when:` and, once it needs Amit, `Question:` and `Answer:`.
+//!
+//! Every function splices only the affected lines. Headings, goal lines,
 //! blank lines, the line ending style (LF or CRLF) and the final newline
 //! (or its absence) are left byte for byte as they were. This mirrors
 //! `src/lib/backlog.ts`.
 
+const K_INBOX: usize = 0;
 const K_OPEN: usize = 1;
-const K_WIP: usize = 2;
-const K_NEEDS: usize = 3;
+const K_PARKED: usize = 2;
 
-/// An item in Open items, In progress or Needs input.
+/// An item in Open items.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: String,
@@ -77,22 +82,12 @@ struct ParsedItem {
     text: String,
 }
 
-/// An item ID: one to three capital letters, digits, an optional lowercase letter.
+/// An item ID: `T` and a number (`T12`).
 pub fn is_id(s: &str) -> bool {
-    let letters = s.chars().take_while(|c| c.is_ascii_uppercase()).count();
-    if !(1..=3).contains(&letters) {
-        return false;
-    }
-    let rest = &s[letters..];
-    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits == 0 {
-        return false;
-    }
-    let tail = &rest[digits..];
-    tail.is_empty() || (tail.len() == 1 && tail.chars().all(|c| c.is_ascii_lowercase()))
+    s.strip_prefix('T').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// `- [ ] **ID** \`type\` text`. The checkbox, ID and type are optional.
+/// `- **ID** \`type\` text`. The ID and type are optional.
 fn parse_item(raw: &str) -> Option<ParsedItem> {
     let mut chars = raw.chars();
     let first = chars.next()?;
@@ -100,18 +95,12 @@ fn parse_item(raw: &str) -> Option<ParsedItem> {
         return None;
     }
     let mut rest = &raw[2..];
-    for cb in ["[ ] ", "[x] ", "[X] "] {
-        if let Some(r) = rest.strip_prefix(cb) {
-            rest = r;
-            break;
-        }
-    }
     let mut id = None;
     let mut item_type = None;
     if let Some(r) = rest.strip_prefix("**") {
         if let Some(end) = r.find('*') {
             let after = &r[end..];
-            // Only a real ID (`U22`, `C24b`) is an ID; other bold text stays in the text.
+            // Only a real ID (`T12`) is an ID; other bold text stays in the text.
             if end > 0 && is_id(&r[..end]) && after.starts_with("**") {
                 let after = &after[2..];
                 let trimmed = after.trim_start();
@@ -137,12 +126,9 @@ fn parse_item(raw: &str) -> Option<ParsedItem> {
 
 fn section_kind(title: &str) -> Option<usize> {
     match title.trim().to_lowercase().as_str() {
-        "inbox" => Some(0),
-        "open items" | "open" => Some(1),
-        "in progress" | "wip" => Some(2),
-        "needs input" => Some(3),
-        "parked" => Some(4),
-        "milestones" => Some(5),
+        "inbox" => Some(K_INBOX),
+        "open items" => Some(K_OPEN),
+        "parked" => Some(K_PARKED),
         _ => None,
     }
 }
@@ -237,10 +223,15 @@ impl<'a> Doc<'a> {
         out
     }
 
-    /// Items of the kinds the runner works on, first section of each kind.
+    /// The items the runner works on: those of Open items.
     fn live_items(&self) -> Vec<(&Section, Entry)> {
+        self.items_of(&[K_OPEN])
+    }
+
+    /// The items of the first section of each kind, in the order given.
+    fn items_of(&self, kinds: &[usize]) -> Vec<(&Section, Entry)> {
         let mut out = Vec::new();
-        for kind in [K_OPEN, K_WIP, K_NEEDS] {
+        for &kind in kinds {
             if let Some(s) = self.section_of(kind) {
                 for e in self.items_in(s) {
                     out.push((s, e));
@@ -265,20 +256,22 @@ impl<'a> Doc<'a> {
     /// Whether the file puts a blank line between a heading and its first item.
     fn blank_after_heading(&self) -> bool {
         let mut cards: Vec<usize> = Vec::new();
-        for kind in 0..4 {
+        for kind in [K_INBOX, K_OPEN, K_PARKED] {
             if let Some(s) = self.section_of(kind) {
                 cards.extend(self.items_in(s).iter().map(|e| e.line));
             }
         }
+        // A `Goal:` line is part of its milestone heading.
+        let heading = |l: &str| l.starts_with('#') || l.starts_with("Goal: ");
         for c in cards {
-            if c > 0 && self.lines[c - 1].starts_with('#') {
+            if c > 0 && heading(self.lines[c - 1]) {
                 return false;
             }
             let mut j = c as isize - 1;
             while j >= 0 && is_blank(self.lines[j as usize]) {
                 j -= 1;
             }
-            if j < c as isize - 1 && j >= 0 && self.lines[j as usize].starts_with('#') {
+            if j < c as isize - 1 && j >= 0 && heading(self.lines[j as usize]) {
                 return true;
             }
         }
@@ -297,7 +290,7 @@ fn same_id(a: &str, b: &str) -> bool {
 
 // ------------------------------------------------------------------ queries
 
-/// The item with this ID in Open items, In progress or Needs input.
+/// The item with this ID in Open items.
 pub fn find_item(src: &str, id: &str) -> Option<Item> {
     let d = Doc::new(src);
     for (s, e) in d.live_items() {
@@ -315,72 +308,77 @@ pub fn find_item(src: &str, id: &str) -> Option<Item> {
 pub enum Place {
     Inbox,
     Open,
-    Wip,
-    NeedsInput,
     Parked,
-    Other,
 }
 
 /// The item with this ID in any known section, and which one.
 pub fn where_is(src: &str, id: &str) -> Option<(Place, Item)> {
     let d = Doc::new(src);
-    for s in d.sections.iter().filter(|s| s.kind.is_some()) {
-        for e in d.items_in(s) {
-            if e.parsed.id.as_deref().is_some_and(|eid| same_id(eid, id)) {
-                let place = match s.kind {
-                    Some(0) => Place::Inbox,
-                    Some(K_OPEN) => Place::Open,
-                    Some(K_WIP) => Place::Wip,
-                    Some(K_NEEDS) => Place::NeedsInput,
-                    Some(4) => Place::Parked,
-                    _ => Place::Other,
-                };
-                return Some((place, d.make_item(s, &e)));
-            }
+    for (s, e) in d.items_of(&[K_INBOX, K_OPEN, K_PARKED]) {
+        if e.parsed.id.as_deref().is_some_and(|eid| same_id(eid, id)) {
+            let place = match s.kind {
+                Some(K_INBOX) => Place::Inbox,
+                Some(K_OPEN) => Place::Open,
+                _ => Place::Parked,
+            };
+            return Some((place, d.make_item(s, &e)));
         }
     }
     None
 }
 
-/// The text of the last `- Question:` continuation line of an item ("" if none).
+/// The text of the last `Question:` body line of an item ("" if none).
 pub fn last_question(item: &Item) -> String {
     item.extra
         .iter()
         .rev()
-        .find_map(|l| l.trim().strip_prefix("- Question:").map(|q| q.trim().to_string()))
+        .find_map(|l| l.trim().strip_prefix("Question:").map(|q| q.trim().to_string()))
         .unwrap_or_default()
 }
 
-/// The items with an ID in Needs input, each with its last question, in file order.
+/// Whether the item's last `Question:` has no `Answer:` after it: it is not built until Amit answers.
+pub fn is_waiting(item: &Item) -> bool {
+    let at = |p: &str| item.extra.iter().rposition(|l| l.trim().starts_with(p));
+    match (at("Question:"), at("Answer:")) {
+        (Some(q), Some(a)) => q > a,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// The items with an ID in Open items that wait for an answer, each with its last
+/// question, in file order. (T7 builds the Needs you column on this.)
 pub fn needs_input_items(src: &str) -> Vec<(String, String)> {
     let d = Doc::new(src);
-    let Some(s) = d.section_of(K_NEEDS) else { return Vec::new() };
-    d.items_in(s)
+    d.live_items()
         .iter()
-        .filter(|e| e.parsed.id.is_some())
-        .map(|e| {
-            let it = d.make_item(s, e);
-            (it.id.clone(), last_question(&it))
-        })
+        .filter(|(_, e)| e.parsed.id.is_some())
+        .map(|(s, e)| d.make_item(s, e))
+        .filter(is_waiting)
+        .map(|it| (it.id.clone(), last_question(&it)))
         .collect()
 }
 
-/// The first item with an ID in Open items, in file order (any group),
-/// skipping the IDs in `busy` (items already in flight).
+/// The first item with an ID in Open items, in file order (the items with no
+/// milestone come first, then each milestone in turn), skipping the IDs in
+/// `busy` (items already in flight) and the items that wait for an answer.
 pub fn first_open_item(src: &str, busy: &[String]) -> Option<Item> {
     let d = Doc::new(src);
     let s = d.section_of(K_OPEN)?;
     for e in d.items_in(s) {
         if let Some(id) = &e.parsed.id {
             if !busy.iter().any(|b| same_id(b, id)) {
-                return Some(d.make_item(s, &e));
+                let item = d.make_item(s, &e);
+                if !is_waiting(&item) {
+                    return Some(item);
+                }
             }
         }
     }
     None
 }
 
-/// Number of items with an ID in Open items, In progress and Needs input.
+/// Number of items with an ID in Open items.
 pub fn count_open(src: &str) -> usize {
     let d = Doc::new(src);
     d.live_items().iter().filter(|(_, e)| e.parsed.id.is_some()).count()
@@ -399,8 +397,9 @@ fn remove_lines(lines: &[String], at: usize, span: usize) -> Vec<String> {
     out
 }
 
+/// The item with this ID in any section.
 fn find_or_err(d: &Doc, id: &str) -> Result<Item, String> {
-    for (s, e) in d.live_items() {
+    for (s, e) in d.items_of(&[K_INBOX, K_OPEN, K_PARKED]) {
         if let Some(eid) = &e.parsed.id {
             if same_id(eid, id) {
                 return Ok(d.make_item(s, &e));
@@ -417,20 +416,28 @@ pub fn remove_item(src: &str, id: &str) -> Result<String, String> {
     Ok(d.join(&remove_lines(&d.owned(), it.line, it.span)))
 }
 
-/// Move an item to `section`. `Open items` takes it as the first item (so it
-/// is picked next); other sections take it at the end of their items.
-/// `note`, when given, is added as one continuation line `  - {note}`.
-pub fn move_item(src: &str, id: &str, section: &str, note: Option<&str>) -> Result<String, String> {
+/// Add `note` to an item in Open items as one more body line, `  {note}` (a
+/// `Question:` or an `Answer:`). The item keeps its place.
+pub fn add_note(src: &str, id: &str, note: &str) -> Result<String, String> {
+    let d = Doc::new(src);
+    let it = find_or_err(&d, id)?;
+    let n = one_line(note);
+    let mut lines = d.owned();
+    if !n.is_empty() {
+        lines.insert(it.line + it.span, format!("  {}", n));
+    }
+    Ok(d.join(&lines))
+}
+
+/// Move an item to `section`, at the end of that section's items; in `Open items`
+/// that is the end of the items with no milestone, above the first `###` heading.
+// T8 uses this for the Inbox actions (open, park).
+#[allow(dead_code)]
+pub fn move_item(src: &str, id: &str, section: &str) -> Result<String, String> {
     let kind = section_kind(section).ok_or_else(|| format!("unknown section {}", section))?;
     let d = Doc::new(src);
     let it = find_or_err(&d, id)?;
-    let mut item: Vec<String> = d.lines[it.line..it.line + it.span].iter().map(|s| s.to_string()).collect();
-    if let Some(n) = note {
-        let n = one_line(n);
-        if !n.is_empty() {
-            item.push(format!("  - {}", n));
-        }
-    }
+    let item: Vec<String> = d.lines[it.line..it.line + it.span].iter().map(|s| s.to_string()).collect();
     let removed = d.join(&remove_lines(&d.owned(), it.line, it.span));
 
     // Place the item in the text without it.
@@ -488,27 +495,19 @@ fn placement(d: &Doc, kind: usize, title: &str, item: &[String]) -> (usize, Vec<
         return (at, ins);
     };
 
-    let entries = d.items_in(s);
-    if !entries.is_empty() {
-        if kind == K_OPEN {
-            return (entries[0].line, item.to_vec());
-        }
-        let last = entries.last().unwrap();
+    // Open items take it at the end of the items above the first milestone heading.
+    let end = if kind == K_OPEN { first_milestone(d, s).unwrap_or(s.end) } else { s.end };
+    let entries: Vec<Entry> = d.items_in(s).into_iter().filter(|e| e.line < end).collect();
+    if let Some(last) = entries.last() {
         return (last.line + last.span, item.to_vec());
     }
 
-    // Empty section: after its heading (or last `###` group heading).
-    let mut start = s.start;
-    for i in s.start + 1..s.end {
-        if !d.fenced[i] && lines[i].starts_with("###") {
-            start = i;
-        }
-    }
-    let mut j = s.end - 1;
-    while j > start && is_blank(lines[j]) {
+    // No items there: right after the heading.
+    let mut j = end - 1;
+    while j > s.start && is_blank(lines[j]) {
         j -= 1;
     }
-    let after_heading = j == start;
+    let after_heading = j == s.start;
     let mut ins = Vec::new();
     if !after_heading || bah {
         ins.push(String::new());
@@ -625,74 +624,70 @@ pub fn without_build(version: &str) -> String {
 
 // --------------------------------------------------------------- milestones
 
-/// A milestone line in `## Milestones`: `- [ ] **L1 Name.** text`. Returns its
-/// ID (the first word, up to a `.`, `:` or `*`), line and span.
-fn milestones(d: &Doc) -> Vec<(String, usize, usize)> {
-    let Some(s) = d.section_of(5) else { return Vec::new() };
+/// A milestone of Open items: `### M<n> <name>` and, under it, its `Goal:` line.
+struct Milestone {
+    /// `M1`.
+    id: String,
+    /// The heading line.
+    line: usize,
+    /// The heading and its `Goal:` line, when there is one.
+    span: usize,
+}
+
+/// `### M1 v1` -> `M1`.
+fn milestone_id(heading: &str) -> Option<String> {
+    let rest = heading.strip_prefix("### ")?.trim();
+    let word: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
+    let digits = word.strip_prefix('M')?;
+    (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())).then_some(word)
+}
+
+/// The milestone headings of Open items, in file order.
+fn milestones(d: &Doc) -> Vec<Milestone> {
+    let Some(s) = d.section_of(K_OPEN) else { return Vec::new() };
     let mut out = Vec::new();
-    let mut i = s.start + 1;
-    while i < s.end {
-        let l = d.lines[i];
-        let mut span = 1;
-        if !d.fenced[i] && matches!(l.chars().next(), Some('-' | '*' | '+')) && l[1..].starts_with(' ') {
-            let mut rest = l[2..].trim_start();
-            for cb in ["[ ] ", "[x] ", "[X] "] {
-                if let Some(r) = rest.strip_prefix(cb) {
-                    rest = r;
-                    break;
-                }
-            }
-            let rest = rest.trim_start_matches('*');
-            let word: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-            if is_id(&word) {
-                while i + span < s.end && !d.fenced[i + span] && continues(d.lines[i + span]) {
-                    span += 1;
-                }
-                out.push((word, i, span));
-            }
+    for i in s.start + 1..s.end {
+        if d.fenced[i] {
+            continue;
         }
-        i += span;
+        if let Some(id) = milestone_id(d.lines[i]) {
+            let goal = d.lines.get(i + 1).is_some_and(|l| i + 1 < s.end && l.starts_with("Goal:"));
+            out.push(Milestone { id, line: i, span: if goal { 2 } else { 1 } });
+        }
     }
     out
 }
 
-/// The milestone an item belongs to: it sits under a `### ` group heading (in
-/// Open items, In progress or Needs input) that starts with a milestone ID.
-fn milestone_of(d: &Doc, line: usize, sec: &Section) -> Option<String> {
-    let ids = milestones(d);
-    let mut found = None;
-    for i in sec.start + 1..line {
-        if d.fenced[i] {
-            continue;
-        }
-        if let Some(h) = d.lines[i].strip_prefix("### ") {
-            let word: String = h.trim().chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-            found = ids.iter().find(|(m, _, _)| *m == word).map(|(m, _, _)| m.clone());
-        }
-    }
-    found
+/// The line of the first milestone heading of a section, if there is one.
+fn first_milestone(d: &Doc, s: &Section) -> Option<usize> {
+    (s.start + 1..s.end).find(|&i| !d.fenced[i] && milestone_id(d.lines[i]).is_some())
 }
 
-/// The milestone this backlog finishes when item `id` is done: the item is in
-/// a milestone's group and no other item of that group is left. `None` when
-/// the item is in no milestone group, or its group still has items.
+/// The milestone an item belongs to: the last milestone heading above it in Open items.
+fn milestone_of(d: &Doc, line: usize) -> Option<String> {
+    milestones(d).into_iter().filter(|m| m.line < line).last().map(|m| m.id)
+}
+
+/// The milestone this backlog finishes when item `id` is done: the item sits
+/// under a milestone heading and no other item of that milestone is left.
+/// `None` when the item is above the first milestone, or its milestone still has items.
 pub fn finished_milestone(src: &str, id: &str) -> Option<String> {
     let d = Doc::new(src);
-    let (sec, entry) = d.live_items().into_iter().find(|(_, e)| e.parsed.id.as_deref().is_some_and(|x| same_id(x, id)))?;
-    let m = milestone_of(&d, entry.line, sec)?;
-    for (s, e) in d.live_items() {
-        if e.line != entry.line && e.parsed.id.is_some() && milestone_of(&d, e.line, s).as_deref() == Some(m.as_str()) {
+    let (_, entry) = d.live_items().into_iter().find(|(_, e)| e.parsed.id.as_deref().is_some_and(|x| same_id(x, id)))?;
+    let m = milestone_of(&d, entry.line)?;
+    for (_, e) in d.live_items() {
+        if e.line != entry.line && e.parsed.id.is_some() && milestone_of(&d, e.line).as_deref() == Some(m.as_str()) {
             return None;
         }
     }
     Some(m)
 }
 
-/// Remove a milestone line (and its continuation lines) from `## Milestones`.
+/// Remove a milestone's heading and `Goal:` line from Open items. (T10 closes a milestone with this.)
 pub fn remove_milestone(src: &str, milestone: &str) -> String {
     let d = Doc::new(src);
-    match milestones(&d).into_iter().find(|(m, _, _)| m == milestone) {
-        Some((_, at, span)) => d.join(&remove_lines(&d.owned(), at, span)),
+    match milestones(&d).into_iter().find(|m| m.id == milestone) {
+        Some(m) => d.join(&remove_lines(&d.owned(), m.line, m.span)),
         None => src.to_string(),
     }
 }
@@ -795,9 +790,22 @@ pub fn set_manifest_version(file_name: &str, src: &str, version: &str, crate_nam
 mod tests {
     use super::*;
 
-    const DUET: &str = include_str!("../../fixtures/projects/duet/backlog.md");
-    const DUET_LOG: &str = include_str!("../../fixtures/projects/duet/changelog.md");
-    const BATON: &str = include_str!("../../fixtures/projects/baton/backlog.md");
+    const RECORDS: &str = include_str!("../../fixtures/develop/record-player/backlog.md");
+    const DOCTORS: &str = include_str!("../../fixtures/develop/doctors-template-website/backlog.md");
+    const DUET: &str = include_str!("../../fixtures/develop/duet/backlog.md");
+    const BATON: &str = include_str!("../../fixtures/develop/baton/backlog.md");
+    const BATON_LOG: &str = include_str!("../../fixtures/develop/baton/changelog.md");
+    const DUET_LOG: &str = include_str!("../../fixtures/develop/duet/changelog.md");
+    const ALL: [(&str, &str); 8] = [
+        ("backgrounds-lab", include_str!("../../fixtures/develop/backgrounds-lab/backlog.md")),
+        ("baton", BATON),
+        ("doctors", DOCTORS),
+        ("duet", DUET),
+        ("glaze", include_str!("../../fixtures/develop/glaze/backlog.md")),
+        ("monocle", include_str!("../../fixtures/develop/monocle/backlog.md")),
+        ("personal-website", include_str!("../../fixtures/develop/personal-website/backlog.md")),
+        ("record-player", RECORDS),
+    ];
 
     fn lines(s: &str) -> Vec<&str> {
         s.split('\n').collect()
@@ -805,228 +813,264 @@ mod tests {
 
     #[test]
     fn only_real_ids_are_ids() {
-        let p = parse_item("- [ ] **U22** `bug` text").unwrap();
-        assert_eq!((p.id.as_deref(), p.item_type.as_deref(), p.text.as_str()), (Some("U22"), Some("bug"), "text"));
-        assert_eq!(parse_item("- **C24b** `ux` x").unwrap().id.as_deref(), Some("C24b"));
+        let p = parse_item("- **T22** `bug` text").unwrap();
+        assert_eq!((p.id.as_deref(), p.item_type.as_deref(), p.text.as_str()), (Some("T22"), Some("bug"), "text"));
+        assert_eq!(parse_item("- **T7** x").unwrap().id.as_deref(), Some("T7"));
         let p = parse_item("- **Clinic merged into Landing** `ux` text").unwrap();
         assert_eq!((p.id, p.item_type), (None, None));
         assert_eq!(p.text, "**Clinic merged into Landing** `ux` text");
-        for bad in ["**ABCD1**", "**u1**", "**U**", "**U1ab**"] {
+        for bad in ["**U22**", "**C24b**", "**ABCD1**", "**t1**", "**T**", "**T1a**", "**TT1**"] {
             assert_eq!(parse_item(&format!("- {bad} x")).unwrap().id, None, "{bad}");
+        }
+        // A checkbox is not part of the layout: it stays in the text.
+        assert_eq!(parse_item("- [ ] **T1** x").unwrap().id, None);
+        assert!(["T1", "T12", "T100"].iter().all(|s| is_id(s)));
+        assert!(!["", "T", "t1", "22", "T1a"].iter().any(|s| is_id(s)));
+    }
+
+    #[test]
+    fn every_fixture_item_is_found_in_its_section() {
+        for (name, src) in ALL {
+            let want: Vec<&str> = lines(src).into_iter().filter(|l| l.starts_with("- **T")).collect();
+            let mut found = 0;
+            for (s, e) in Doc::new(src).items_of(&[K_INBOX, K_OPEN, K_PARKED]) {
+                let it = Doc::new(src).make_item(s, &e);
+                assert!(is_id(&it.id), "{name}: {}", it.id);
+                assert!(it.item_type.is_some(), "{name}: {}", it.id);
+                assert!(it.extra.iter().any(|l| l.starts_with("  Done when: ")), "{name}: {} has Done when", it.id);
+                assert!(want.contains(&lines(src)[it.line]), "{name}");
+                found += 1;
+            }
+            assert_eq!(found, want.len(), "{name}: every item line is an item");
         }
     }
 
     #[test]
-    fn count_open_duet() {
-        assert_eq!(count_open(DUET), 11);
-    }
-
-    #[test]
-    fn count_open_baton() {
-        assert_eq!(count_open(BATON), 6);
+    fn count_open_fixtures() {
+        assert_eq!(count_open(DOCTORS), 8);
+        assert_eq!(count_open(BATON), 5);
+        assert_eq!(count_open(RECORDS), 16);
+        assert_eq!(count_open(DUET), 0);
     }
 
     #[test]
     fn find_item_basics() {
-        let it = find_item(DUET, "u22").unwrap();
-        assert_eq!(it.id, "U22");
-        assert_eq!(it.item_type.as_deref(), Some("bug"));
+        let it = find_item(DOCTORS, "t22").unwrap();
+        assert_eq!(it.id, "T22");
+        assert_eq!(it.item_type.as_deref(), Some("chore"));
         assert_eq!(it.section, "Open items");
-        assert!(it.text.starts_with("The gradient editor's stop handles"));
-        assert_eq!(it.span, 1);
-        assert_eq!(lines(DUET)[it.line].starts_with("- [ ] **U22**"), true);
-        assert!(find_item(DUET, "L1").is_none(), "milestones are not searched");
-        assert!(find_item(DUET, "nope").is_none());
+        assert_eq!(it.text, "Clinic email and accessibility contact");
+        assert_eq!(it.span, 4);
+        assert_eq!(lines(DOCTORS)[it.line], "- **T22** `chore` Clinic email and accessibility contact");
+        assert!(it.extra[0].starts_with("  `check:launch`"));
+        assert_eq!(last_question(&it), "Which email should the clinic and the accessibility contact use, and is Ory the accessibility contact?");
+        assert!(is_waiting(&it));
+        assert!(find_item(RECORDS, "T18").is_none(), "an Inbox item is not live");
+        assert!(find_item(RECORDS, "T21").is_none(), "a Parked item is not live");
+        assert!(find_item(DOCTORS, "nope").is_none());
     }
 
     #[test]
     fn find_item_continuation() {
-        let src = "## Open items\n- [ ] **A1** `bug` one\n  more\n  - Question: why?\nprose\n- [ ] **A2** two\n";
-        let it = find_item(src, "A1").unwrap();
-        assert_eq!(it.span, 3);
-        assert_eq!(it.extra, vec!["  more", "  - Question: why?"]);
-        let b = find_item(src, "A2").unwrap();
+        let src = "## Open items\n- **T1** `bug` one\n  more\n  Done when: x.\n  Question: why?\nprose\n- **T2** two\n";
+        let it = find_item(src, "T1").unwrap();
+        assert_eq!(it.span, 4);
+        assert_eq!(it.extra, vec!["  more", "  Done when: x.", "  Question: why?"]);
+        let b = find_item(src, "T2").unwrap();
         assert_eq!(b.item_type, None);
         assert_eq!(b.text, "two");
     }
 
     #[test]
     fn where_is_finds_every_section() {
-        let src = "## Inbox\n- [ ] **I1** a\n## Open items\n- [ ] **O1** b\n## In progress\n- [ ] **W1** c\n## Needs input\n- [ ] **N1** d\n  - Question: q1\n  - Question: q2 \n## Parked\n- [ ] **P1** e\n## Milestones\n- **M1** f\n";
+        let src = "# Backlog\n\n## Inbox\n- **T1** `bug` a\n## Open items\n- **T2** `bug` b\n\n### M1 v1\nGoal: g.\n- **T3** `bug` c\n## Parked\n- **T4** `bug` e\n";
         let at = |id: &str| where_is(src, id).map(|(p, _)| p);
-        assert_eq!(at("i1"), Some(Place::Inbox));
-        assert_eq!(at("O1"), Some(Place::Open));
-        assert_eq!(at("W1"), Some(Place::Wip));
-        assert_eq!(at("N1"), Some(Place::NeedsInput));
-        assert_eq!(at("P1"), Some(Place::Parked));
-        assert_eq!(at("M1"), Some(Place::Other));
-        assert_eq!(at("Z9"), None);
+        assert_eq!(at("t1"), Some(Place::Inbox));
+        assert_eq!(at("T2"), Some(Place::Open));
+        assert_eq!(at("T3"), Some(Place::Open));
+        assert_eq!(at("T4"), Some(Place::Parked));
+        assert_eq!(at("T9"), None);
+        assert_eq!(at("M1"), None, "a milestone is not an item");
     }
 
     #[test]
-    fn needs_input_items_have_their_last_question() {
-        let src = "## Open items\n- [ ] **O1** b\n## Needs input\n- [ ] **N1** d\n  - Question: q1\n  - Question: q2 \n- [ ] **N2** e\n- note\n";
-        assert_eq!(needs_input_items(src), vec![("N1".to_string(), "q2".to_string()), ("N2".to_string(), String::new())]);
-        assert!(needs_input_items("## Open items\n- [ ] **O1** b\n").is_empty());
+    fn needs_input_items_are_the_open_items_with_an_unanswered_question() {
+        let src = "## Open items\n- **T1** b\n  Question: q1\n  Answer: a1\n  Question: q2 \n- **T2** e\n  Question: only\n- **T3** done\n  Question: q\n  Answer: a\n- note\n";
+        assert_eq!(needs_input_items(src), vec![("T1".to_string(), "q2".to_string()), ("T2".to_string(), "only".to_string())]);
+        assert!(needs_input_items("## Open items\n- **T1** b\n").is_empty());
+        let waiting: Vec<String> = needs_input_items(RECORDS).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(waiting, ["T2", "T4", "T7", "T10", "T13", "T14", "T15", "T16", "T17"].map(String::from));
+        // A question under Parked or Inbox is not asked.
+        assert!(needs_input_items("## Parked\n- **T1** b\n  Question: q\n").is_empty());
     }
 
     #[test]
     fn first_open_item_is_first_in_file_order() {
-        assert_eq!(first_open_item(DUET, &[]).unwrap().id, "U22");
-        assert_eq!(first_open_item(BATON, &[]).unwrap().id, "B1");
-        assert!(first_open_item("## Inbox\n- raw\n", &[]).is_none());
+        // The items with no milestone come before the first milestone.
+        assert_eq!(first_open_item(DOCTORS, &[]).unwrap().id, "T23", "T22 waits for an answer");
+        assert_eq!(first_open_item(BATON, &[]).unwrap().id, "T6");
+        assert_eq!(first_open_item(RECORDS, &[]).unwrap().id, "T3", "T2 waits for an answer");
+        assert!(first_open_item(DUET, &[]).is_none());
+        assert!(first_open_item("## Inbox\n- **T1** raw\n", &[]).is_none());
     }
 
     #[test]
-    fn first_open_skips_items_without_id() {
-        let src = "## Open items\n- note\n- [ ] **A1** x\n";
-        assert_eq!(first_open_item(src, &[]).unwrap().id, "A1");
+    fn first_open_skips_items_without_id_and_waiting_ones() {
+        let src = "## Open items\n- note\n- **T1** x\n  Question: q?\n- **T2** y\n  Question: q?\n  Answer: a.\n";
+        assert_eq!(first_open_item(src, &[]).unwrap().id, "T2");
     }
 
     #[test]
     fn first_open_skips_items_in_flight() {
-        let src = "## Open items\n- [ ] **A1** x\n- [ ] **A2** y\n- [ ] **A3** z\n";
-        assert_eq!(first_open_item(src, &["a1".into()]).unwrap().id, "A2", "any case");
-        assert_eq!(first_open_item(src, &["A1".into(), "A2".into()]).unwrap().id, "A3");
-        assert!(first_open_item(src, &["A1".into(), "A2".into(), "A3".into()]).is_none());
+        let src = "## Open items\n- **T1** x\n- **T2** y\n- **T3** z\n";
+        assert_eq!(first_open_item(src, &["t1".into()]).unwrap().id, "T2", "any case");
+        assert_eq!(first_open_item(src, &["T1".into(), "T2".into()]).unwrap().id, "T3");
+        assert!(first_open_item(src, &["T1".into(), "T2".into(), "T3".into()]).is_none());
     }
 
     #[test]
     fn remove_matches_original_minus_lines() {
-        let out = remove_item(DUET, "C27").unwrap();
-        let mut want: Vec<&str> = lines(DUET);
-        let at = want.iter().position(|l| l.starts_with("- [ ] **C27**")).unwrap();
-        want.remove(at);
+        let out = remove_item(RECORDS, "T9").unwrap();
+        let mut want: Vec<&str> = lines(RECORDS);
+        let at = want.iter().position(|l| l.starts_with("- **T9**")).unwrap();
+        want.drain(at..at + 3);
         assert_eq!(out, want.join("\n"));
     }
 
     #[test]
+    fn remove_finds_inbox_and_parked_items_too() {
+        assert!(!remove_item(RECORDS, "T18").unwrap().contains("**T18**"));
+        assert!(!remove_item(RECORDS, "T22").unwrap().contains("**T22**"));
+    }
+
+    #[test]
     fn remove_missing_is_error() {
-        assert!(remove_item(DUET, "ZZ9").is_err());
+        assert!(remove_item(RECORDS, "T99").is_err());
     }
 
     #[test]
     fn remove_only_item_between_blanks_keeps_one_blank() {
-        let src = "## Open items\n\n- [ ] **A1** x\n\n## Parked\n";
-        assert_eq!(remove_item(src, "A1").unwrap(), "## Open items\n\n## Parked\n");
+        let src = "## Open items\n\n- **T1** x\n\n## Parked\n";
+        assert_eq!(remove_item(src, "T1").unwrap(), "## Open items\n\n## Parked\n");
     }
 
     #[test]
     fn remove_takes_continuation_lines() {
-        let src = "## Open items\n- [ ] **A1** x\n  - Question: q\n- [ ] **A2** y\n";
-        assert_eq!(remove_item(src, "A1").unwrap(), "## Open items\n- [ ] **A2** y\n");
+        let src = "## Open items\n- **T1** x\n  Question: q\n- **T2** y\n";
+        assert_eq!(remove_item(src, "T1").unwrap(), "## Open items\n- **T2** y\n");
     }
 
     #[test]
-    fn round_trip_to_needs_input_and_back() {
-        let there = move_item(DUET, "U22", "Needs input", None).unwrap();
-        // Needs input is created before Parked, with Duet's blank after the heading.
-        let l = lines(&there);
-        let at = l.iter().position(|x| *x == "## Needs input").unwrap();
-        assert_eq!(l[at + 1], "");
-        assert!(l[at + 2].starts_with("- [ ] **U22**"));
-        assert_eq!(l[at + 3], "");
-        assert_eq!(l[at + 4], "## Parked");
-        assert_eq!(find_item(&there, "U22").unwrap().section, "Needs input");
-        assert_eq!(count_open(&there), 11);
+    fn add_note_keeps_the_item_in_place() {
+        let out = add_note(DOCTORS, "t23", "Question: which\ntext?").unwrap();
+        let it = find_item(&out, "T23").unwrap();
+        assert_eq!(it.extra.last().unwrap(), "  Question: which text?");
+        assert_eq!(it.line, find_item(DOCTORS, "T23").unwrap().line);
+        assert_eq!(lines(&out).len(), lines(DOCTORS).len() + 1);
+        assert_eq!(remove_lines_of(&out, "  Question: which text?"), DOCTORS);
+        // Then the answer goes under the question.
+        let answered = add_note(&out, "T23", "Answer: yes").unwrap();
+        let it = find_item(&answered, "T23").unwrap();
+        assert_eq!(&it.extra[it.extra.len() - 2..], ["  Question: which text?", "  Answer: yes"]);
+        assert!(!is_waiting(&it));
+        assert!(add_note(DOCTORS, "T99", "Answer: x").is_err());
+        assert_eq!(add_note(DOCTORS, "T23", " \n ").unwrap(), DOCTORS);
+    }
 
-        let back = move_item(&there, "U22", "Open items", None).unwrap();
-        // Original plus the now-empty section the move created.
-        let mut want = lines(DUET);
-        let p = want.iter().position(|x| *x == "## Parked").unwrap();
-        want.splice(p..p, ["## Needs input", ""]);
-        assert_eq!(back, want.join("\n"));
-        // Dropping those two lines gives the original exactly.
-        let mut got = lines(&back);
-        let g = got.iter().position(|x| *x == "## Needs input").unwrap();
-        got.drain(g..g + 2);
-        assert_eq!(got.join("\n"), DUET);
+    fn remove_lines_of(src: &str, line: &str) -> String {
+        let mut l = lines(src);
+        let at = l.iter().position(|x| *x == line).unwrap();
+        l.remove(at);
+        l.join("\n")
     }
 
     #[test]
-    fn move_back_to_open_goes_first() {
-        let there = move_item(DUET, "C29", "Needs input", None).unwrap();
-        let back = move_item(&there, "C29", "Open items", None).unwrap();
-        assert_eq!(first_open_item(&back, &[]).unwrap().id, "C29");
-        // Every other line keeps its order.
-        let strip = |s: &str| -> Vec<String> {
-            lines(s).iter().filter(|l| !l.contains("**C29**")).map(|l| l.to_string()).collect()
-        };
-        let mut a = strip(DUET);
-        let g = a.iter().position(|x| x == "## Parked").unwrap();
-        a.splice(g..g, ["## Needs input".to_string(), "".to_string()]);
-        assert_eq!(strip(&back), a);
-    }
-
-    #[test]
-    fn move_into_needs_input_appends_after_last_item() {
-        let src = "## Open items\n- [ ] **A1** a\n## Needs input\n- [ ] **N1** n\n  - Question: q\n\n## Parked\n";
-        let out = move_item(src, "A1", "Needs input", Some("Question: which one?\nreally")).unwrap();
-        assert_eq!(
-            out,
-            "## Open items\n## Needs input\n- [ ] **N1** n\n  - Question: q\n- [ ] **A1** a\n  - Question: which one? really\n\n## Parked\n"
-        );
-    }
-
-    #[test]
-    fn move_to_wip_alias_and_open_alias() {
-        let src = "## Open\n- [ ] **A1** a\n- [ ] **A2** b\n\n## WIP\n- [ ] **W1** w\n";
-        let out = move_item(src, "a2", "In progress", None).unwrap();
-        assert_eq!(out, "## Open\n- [ ] **A1** a\n\n## WIP\n- [ ] **W1** w\n- [ ] **A2** b\n");
-        let back = move_item(&out, "W1", "Open items", Some("Answer: yes")).unwrap();
-        assert_eq!(
-            back,
-            "## Open\n- [ ] **W1** w\n  - Answer: yes\n- [ ] **A1** a\n\n## WIP\n- [ ] **A2** b\n"
-        );
-    }
-
-    #[test]
-    fn missing_section_created_before_parked_baton_style() {
-        let out = move_item(BATON, "R1", "Needs input", Some("Question: ok?")).unwrap();
+    fn move_to_open_goes_to_the_end_of_the_items_with_no_milestone() {
+        let out = move_item(DOCTORS, "T21", "Open items");
+        assert!(out.is_err(), "no such item");
+        let out = move_item(RECORDS, "T18", "Open items").unwrap();
+        // Record player has no items above M1, so the item lands right under the heading, above M1.
         let l = lines(&out);
-        let at = l.iter().position(|x| *x == "## Needs input").unwrap();
-        // Baton puts items right under the heading.
-        assert!(l[at + 1].starts_with("- [ ] **R1**"));
-        assert_eq!(l[at + 2], "  - Question: ok?");
-        assert_eq!(l[at + 3], "");
-        assert_eq!(l[at + 4], "## Parked");
-        // The line before the new heading is the blank that ended Open items.
-        assert_eq!(l[at - 1], "");
-        let removed = remove_item(&out, "R1").unwrap();
-        assert!(removed.contains("## Needs input\n\n## Parked"));
+        let at = l.iter().position(|x| *x == "## Open items").unwrap();
+        assert!(l[at + 1].starts_with("- **T18**"), "the file puts items right under their heading");
+        let m = l.iter().position(|x| *x == "### M1 v1").unwrap();
+        assert!(at + 1 < m);
+        assert_eq!(find_item(&out, "T18").unwrap().section, "Open items");
+        assert_eq!(count_open(&out), 17);
+
+        let out = move_item(DOCTORS, "T22", "Parked").unwrap();
+        let back = move_item(&out, "T22", "Open items").unwrap();
+        assert_eq!(first_open_item(&back, &[]).map(|i| i.id), Some("T23".into()));
+        let ids: Vec<String> = needs_input_items(&back).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(ids, vec!["T22", "T8", "T5", "T6"], "T22 still asks");
+        let l = lines(&back);
+        let t22 = l.iter().position(|x| x.starts_with("- **T22**")).unwrap();
+        let t25 = l.iter().position(|x| x.starts_with("- **T25**")).unwrap();
+        assert!(t25 < t22, "after the last item with no milestone");
+        assert!(t22 < l.iter().position(|x| *x == "### M2 Built on Glaze").unwrap());
+    }
+
+    #[test]
+    fn move_round_trips_between_open_and_parked() {
+        let there = move_item(RECORDS, "T17", "Parked").unwrap();
+        assert_eq!(where_is(&there, "T17").unwrap().0, Place::Parked);
+        let l = lines(&there);
+        let last = l.iter().rposition(|x| x.starts_with("- **")).unwrap();
+        assert!(l[last].starts_with("- **T17**"), "at the end of Parked");
+        assert_eq!(count_open(&there), 15);
+    }
+
+    #[test]
+    fn move_into_an_empty_parked_keeps_the_blank_after_the_heading_like_the_file() {
+        let out = move_item(BATON, "T10", "Parked").unwrap();
+        let l = lines(&out);
+        let at = l.iter().position(|x| *x == "## Parked").unwrap();
+        // Baton's items sit right under their heading.
+        assert!(l[at + 1].starts_with("- **T10**"));
+        let removed = remove_item(&out, "T10").unwrap();
+        assert!(removed.ends_with("## Parked\n"), "{removed:?}");
+    }
+
+    #[test]
+    fn missing_section_created_before_the_next_one() {
+        let src = "# Backlog\n\n## Inbox\n- **T1** a\n\n## Parked\n";
+        let out = move_item(src, "T1", "Open items").unwrap();
+        assert_eq!(out, "# Backlog\n\n## Inbox\n\n## Open items\n\n- **T1** a\n\n## Parked\n");
     }
 
     #[test]
     fn missing_section_at_end_of_file() {
-        let src = "## Open items\n- [ ] **A1** a\n- [ ] **A2** b\n";
-        let out = move_item(src, "A1", "Needs input", None).unwrap();
-        assert_eq!(out, "## Open items\n- [ ] **A2** b\n\n## Needs input\n- [ ] **A1** a\n");
-        let nonl = "## Open items\n- [ ] **A1** a\n- [ ] **A2** b";
-        let out = move_item(nonl, "A1", "Needs input", None).unwrap();
-        assert_eq!(out, "## Open items\n- [ ] **A2** b\n\n## Needs input\n- [ ] **A1** a");
+        let src = "## Open items\n- **T1** a\n- **T2** b\n";
+        let out = move_item(src, "T1", "Parked").unwrap();
+        assert_eq!(out, "## Open items\n- **T2** b\n\n## Parked\n- **T1** a\n");
+        let nonl = "## Open items\n- **T1** a\n- **T2** b";
+        let out = move_item(nonl, "T1", "Parked").unwrap();
+        assert_eq!(out, "## Open items\n- **T2** b\n\n## Parked\n- **T1** a");
     }
 
     #[test]
     fn insert_into_empty_existing_section() {
-        let src = "## Open items\n\n- [ ] **A1** a\n- [ ] **A2** b\n\n## Needs input\n\n## Parked\n";
-        let out = move_item(src, "A1", "Needs input", None).unwrap();
-        assert_eq!(out, "## Open items\n\n- [ ] **A2** b\n\n## Needs input\n\n- [ ] **A1** a\n\n## Parked\n");
-        let src = "## Open items\n- [ ] **A1** a\n- [ ] **A2** b\n\n## Needs input\n\n## Parked\n";
-        let out = move_item(src, "A1", "Needs input", None).unwrap();
-        assert_eq!(out, "## Open items\n- [ ] **A2** b\n\n## Needs input\n- [ ] **A1** a\n\n## Parked\n");
+        let src = "## Open items\n\n- **T1** a\n- **T2** b\n\n## Parked\n\n## Inbox\n";
+        let out = move_item(src, "T1", "Parked").unwrap();
+        assert_eq!(out, "## Open items\n\n- **T2** b\n\n## Parked\n\n- **T1** a\n\n## Inbox\n");
+        let src = "## Open items\n- **T1** a\n- **T2** b\n\n## Parked\n\n## Inbox\n";
+        let out = move_item(src, "T1", "Parked").unwrap();
+        assert_eq!(out, "## Open items\n- **T2** b\n\n## Parked\n- **T1** a\n\n## Inbox\n");
     }
 
     #[test]
     fn crlf_is_kept() {
-        let src = DUET.replace('\n', "\r\n");
-        let out = move_item(&src, "U22", "Needs input", Some("Question: q?")).unwrap();
+        let src = DOCTORS.replace('\n', "\r\n");
+        let out = add_note(&src, "T23", "Question: q?").unwrap();
         assert!(!out.replace("\r\n", "").contains('\n'), "no bare LF");
-        assert!(out.contains("## Needs input\r\n"));
-        let rm = remove_item(&src, "Q8").unwrap();
-        assert_eq!(rm.replace("\r\n", "\n"), remove_item(DUET, "Q8").unwrap());
-        let log = DUET_LOG.replace('\n', "\r\n");
-        let out = add_changelog_line(&log, "- **Z1** `bug` x");
-        assert!(out.contains("## Unreleased\r\n\r\n- **Z1** `bug` x\r\n\r\n## From 2026-12-01\r\n"));
+        assert!(out.contains("  Question: q?\r\n"));
+        let moved = move_item(&src, "T22", "Parked").unwrap();
+        assert_eq!(moved.replace("\r\n", "\n"), move_item(DOCTORS, "T22", "Parked").unwrap());
+        let rm = remove_item(&src, "T25").unwrap();
+        assert_eq!(rm.replace("\r\n", "\n"), remove_item(DOCTORS, "T25").unwrap());
+        let log = BATON_LOG.replace('\n', "\r\n");
+        let out = add_changelog_line(&log, "- **T11** `bug` x: y.");
+        assert!(out.contains("## Unreleased\r\n- **T11** `bug` x: y.\r\n- **T5**"));
         assert!(!out.replace("\r\n", "").contains('\n'));
         let h = set_header_field("---\r\nnext: a\r\n---\r\nbody\r\n", "next", "b");
         assert_eq!(h, "---\r\nnext: b\r\n---\r\nbody\r\n");
@@ -1034,27 +1078,28 @@ mod tests {
 
     #[test]
     fn fenced_code_is_ignored() {
-        let src = "## Open items\n```\n- [ ] **F1** fake\n## Needs input\n```\n- [ ] **A1** real\n~~~\n- [ ] **F2** fake\n~~~\n";
+        let src = "## Open items\n```\n- **T1** fake\n## Parked\n```\n- **T2** real\n~~~\n- **T3** fake\n~~~\n";
         assert_eq!(count_open(src), 1);
-        assert!(find_item(src, "F1").is_none());
-        assert!(find_item(src, "F2").is_none());
-        assert_eq!(first_open_item(src, &[]).unwrap().id, "A1");
+        assert!(find_item(src, "T1").is_none());
+        assert!(find_item(src, "T3").is_none());
+        assert_eq!(first_open_item(src, &[]).unwrap().id, "T2");
     }
 
     #[test]
-    fn changelog_fixture_gets_unreleased_above_first_heading() {
-        let out = add_changelog_line(DUET_LOG, "- **Z1** `bug` Fixed. abc1234");
-        let at = lines(DUET_LOG).iter().position(|l| *l == "## From 2026-12-01").unwrap();
+    fn changelog_fixture_gets_the_line_first_under_unreleased() {
+        let out = add_changelog_line(BATON_LOG, "- **T11** `bug` Fixed: it works.");
         let l = lines(&out);
-        assert_eq!(&l[at..at + 4], ["## Unreleased", "", "- **Z1** `bug` Fixed. abc1234", ""]);
-        assert_eq!(l[at + 4], "## From 2026-12-01");
-        assert_eq!(l.len(), lines(DUET_LOG).len() + 4);
-        // The fenced examples are untouched.
-        assert!(out.contains("```\n- **H2**"));
-        // Adding again goes first under the heading just made.
-        let twice = add_changelog_line(&out, "- **Z2** `bug` y");
-        assert_eq!(lines(&twice)[at + 2], "- **Z2** `bug` y");
-        assert_eq!(lines(&twice)[at + 3], "- **Z1** `bug` Fixed. abc1234");
+        let at = l.iter().position(|x| *x == "## Unreleased").unwrap();
+        assert_eq!(l[at + 1], "- **T11** `bug` Fixed: it works.");
+        assert!(l[at + 2].starts_with("- **T5**"));
+        assert_eq!(l.len(), lines(BATON_LOG).len() + 1);
+        // Adding again goes first under the heading.
+        let twice = add_changelog_line(&out, "- **T12** dropped: no.");
+        assert_eq!(lines(&twice)[at + 1], "- **T12** dropped: no.");
+        assert_eq!(lines(&twice)[at + 2], "- **T11** `bug` Fixed: it works.");
+        // An empty Unreleased followed by a version heading keeps a blank line before the heading.
+        let empty = add_changelog_line(DUET_LOG, "- **T9** `bug` Fixed: it works.");
+        assert_eq!(empty, DUET_LOG.replace("## Unreleased\n\n", "## Unreleased\n\n- **T9** `bug` Fixed: it works.\n\n"));
     }
 
     #[test]
@@ -1146,21 +1191,40 @@ mod tests {
 
     #[test]
     fn no_final_newline_is_kept() {
-        let src = "## Open items\n- [ ] **A1** a\n- [ ] **A2** b";
-        assert_eq!(remove_item(src, "A2").unwrap(), "## Open items\n- [ ] **A1** a");
-        assert_eq!(remove_item(src, "A1").unwrap(), "## Open items\n- [ ] **A2** b");
+        let src = "## Open items\n- **T1** a\n- **T2** b";
+        assert_eq!(remove_item(src, "T2").unwrap(), "## Open items\n- **T1** a");
+        assert_eq!(remove_item(src, "T1").unwrap(), "## Open items\n- **T2** b");
     }
 
     #[test]
     fn milestone_finishes_with_its_last_item() {
-        let src = "## Open items\n\n### L1 Tokens\n- [ ] **A1** a\n- [ ] **A2** b\n\n### Other\n- [ ] **B1** c\n\n## Needs input\n\n## Milestones\n\n- [ ] **L1 Tokens.** big\n  more\n- [ ] **L2 Components.** next\n";
-        assert_eq!(finished_milestone(src, "A1"), None, "A2 is left");
-        let left = remove_item(src, "A2").unwrap();
-        assert_eq!(finished_milestone(&left, "A1").as_deref(), Some("L1"));
-        assert_eq!(finished_milestone(src, "B1"), None, "no milestone group");
-        let out = remove_milestone(&left, "L1");
-        assert!(out.ends_with("## Milestones\n\n- [ ] **L2 Components.** next\n"), "{out}");
-        assert_eq!(remove_milestone(&left, "L9"), left);
+        let src = "# Backlog\n\n## Open items\n- **T9** `bug` above\n  x\n  Done when: y.\n\n### M1 v1\nGoal: one.\n- **T1** `bug` a\n  x\n  Done when: y.\n- **T2** `bug` b\n  x\n  Done when: y.\n\n### M2 Next\nGoal: two.\n- **T3** `bug` c\n  x\n  Done when: y.\n\n## Parked\n";
+        assert_eq!(finished_milestone(src, "T1"), None, "T2 is left");
+        let left = remove_item(src, "T2").unwrap();
+        assert_eq!(finished_milestone(&left, "T1").as_deref(), Some("M1"));
+        assert_eq!(finished_milestone(src, "T3").as_deref(), Some("M2"), "its milestone has no other item");
+        assert_eq!(finished_milestone(src, "T9"), None, "no milestone");
+        let done = remove_item(&left, "T1").unwrap();
+        let out = remove_milestone(&done, "M1");
+        assert_eq!(
+            out,
+            "# Backlog\n\n## Open items\n- **T9** `bug` above\n  x\n  Done when: y.\n\n### M2 Next\nGoal: two.\n- **T3** `bug` c\n  x\n  Done when: y.\n\n## Parked\n"
+        );
+        assert_eq!(remove_milestone(&left, "M9"), left);
+    }
+
+    #[test]
+    fn milestones_of_the_fixtures() {
+        for (name, src) in ALL {
+            let d = Doc::new(src);
+            let heads = lines(src).into_iter().filter(|l| l.starts_with("### ")).count();
+            let ms = milestones(&d);
+            assert_eq!(ms.len(), heads, "{name}");
+            assert!(ms.iter().all(|m| m.span == 2), "{name}: every milestone has its Goal line");
+        }
+        assert_eq!(finished_milestone(BATON, "T6"), None);
+        assert_eq!(milestone_of(&Doc::new(DOCTORS), find_item(DOCTORS, "T8").unwrap().line).as_deref(), Some("M3"));
+        assert_eq!(milestone_of(&Doc::new(DOCTORS), find_item(DOCTORS, "T25").unwrap().line), None);
     }
 
     #[test]
@@ -1207,6 +1271,6 @@ mod tests {
 
     #[test]
     fn unknown_section_is_error() {
-        assert!(move_item(DUET, "U22", "Nowhere", None).is_err());
+        assert!(move_item(RECORDS, "T17", "Nowhere").is_err());
     }
 }

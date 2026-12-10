@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **T6** `feat` Parse and write the new backlog: the board and the runner read and write the three sections, `T` IDs, milestone headings with goals and the new changelog headings, and every writer passes the check on all eight projects.
 - **T5** `feat` Find projects in Develop: Baton lists every folder in `Develop/` that holds the six files and shows "<version> (build <n>)" next to the name.
 - **T4** dropped: split into T5 to T10 under M1 v1.
 - **T3** dropped: cleared from Parked when the backlog was reset to the new process.

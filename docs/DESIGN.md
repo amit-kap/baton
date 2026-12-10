@@ -61,7 +61,7 @@ Neutral everywhere except board state. Hue means state, and each state has exact
 - Needs input: amber (`status-attention`)
 - Error: the destructive red (`status-error`)
 
-Baton keeps its own board names in `data-status` (`inbox`, `open`, `wip`, `done`, `needs`, `error`); `src/styles.css` maps each onto its Glaze state. In light mode Glaze's done and attention hues fall under 4.5:1 on their pill, so Baton overrides those two with the darker values in the frontmatter (requested in Glaze's Inbox).
+Baton keeps its own board names in `data-status` (`inbox`, `open`, `wip`, `done`, `needs`, `parked`, `error`); `src/styles.css` maps each onto its Glaze state. In light mode Glaze's done and attention hues fall under 4.5:1 on their pill, so Baton overrides those two with the darker values in the frontmatter (requested in Glaze's Inbox).
 
 Apply a hue by setting `data-status` on a container, then use `text-status`, `bg-status/15` or the `status-surface` utility inside it. Never hard-code a hue in a component.
 
@@ -123,7 +123,7 @@ Say a thing once. A sidebar row sits under a group heading (Running, Needs you, 
 
 A sidebar row has the same two lines in every state: the name with its state as one icon right beside it (the words are in the icon's tooltip), then branch, open count and last change. The row's menu button appears on hover at the end of the name's line, in space that line keeps free, so it never covers a value. A number never stands without its unit or label.
 
-Board columns run Inbox, Open, In progress, Done, Needs input. They share the width equally, can be resized, and keep a minimum width; a narrow window scrolls the board sideways. Groups inside a column sit further apart than cards inside a group.
+Board columns run Inbox, Open, In progress, Done, Needs input, Parked. Only Inbox, Open and Parked are sections of `backlog.md`; In progress holds the Open items the runner is working on, and Needs input the Open items whose last `Question:` has no `Answer:`. Done comes from `changelog.md`. Milestones (`### M<n> <name>`) show as the lanes inside Open, the items with no milestone first. They share the width equally, can be resized, and keep a minimum width; a narrow window scrolls the board sideways. Groups inside a column sit further apart than cards inside a group.
 
 Narrow windows collapse labels to icons with container queries (`@max-*`). Nothing wraps or clips; truncated text carries its full value in a tooltip.
 

@@ -1,6 +1,6 @@
 import { Badge } from "@amit-kap/glaze/components/badge";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, Send, Sparkles, Trash2, X, type LucideIcon } from "lucide-react";
+import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot, CirclePause, Send, Sparkles, Trash2, X, type LucideIcon } from "lucide-react";
 import { Button } from "@amit-kap/glaze/components/button";
 import { Dialog, DialogContent, DialogTitle } from "@amit-kap/glaze/components/dialog";
 import {
@@ -19,16 +19,15 @@ import { Textarea } from "@amit-kap/glaze/components/textarea";
 import { cn } from "@amit-kap/glaze/lib/utils";
 import {
   TYPES,
-  groupLetter,
   idInUse,
   isId,
   nextId,
   settingFor,
   type Board,
+  type BoardColumn,
   type Card,
   type CardEdit,
   type CardSettings,
-  type ColumnId,
   type Effort,
   type Model,
   type Triaged,
@@ -58,7 +57,7 @@ export interface Setting {
 
 export type DialogTarget =
   /** A card Amit can change. */
-  | { kind: "edit"; card: Card; column: ColumnId; focusAnswer?: boolean }
+  | { kind: "edit"; card: Card; column: BoardColumn; focusAnswer?: boolean }
   /** A card that is running or done: text only. */
   | {
       kind: "view";
@@ -92,7 +91,7 @@ interface Props {
   updated?: Record<string, number>;
   /** An Open card's place in the run order, by `card.key`; 1 runs next. */
   order?: Record<string, number>;
-  columnTitle: (column: ColumnId) => string;
+  columnTitle: (column: BoardColumn) => string;
   /** Ratings of Done items by rating key, and how to change one (`null` removes it). */
   ratings?: Ratings;
   onRate?: (key: string, patch: RatingPatch | null) => void;
@@ -139,7 +138,7 @@ function Content({ target, ...rest }: Inner & { target: DialogTarget }) {
 
 // ----- shared layout -----
 
-type Status = "inbox" | "open" | "wip" | "done" | "needs";
+type Status = BoardColumn | "done";
 
 const STATUS: Record<Status, { icon: LucideIcon; name: string }> = {
   inbox: { icon: CircleDashed, name: "Inbox" },
@@ -147,6 +146,7 @@ const STATUS: Record<Status, { icon: LucideIcon; name: string }> = {
   wip: { icon: CircleDot, name: "In progress" },
   done: { icon: CircleCheck, name: "Done" },
   needs: { icon: CircleAlert, name: "Needs input" },
+  parked: { icon: CirclePause, name: "Parked" },
 };
 
 /** The status of a column named in words (the read-only view only has the title). */
@@ -745,7 +745,7 @@ function ProposalBody({
   const { card, spot, result } = target;
   guard.current = null;
   const groups = board.sections.find((s) => s.column === "open")?.groups.map((g) => g.title) ?? [];
-  const suggest = (g: string | null) => nextId(backlog, changelog, groupLetter(board, g) ?? result.letter);
+  const suggest = (_g: string | null) => nextId(backlog, changelog);
   const [group, setGroup] = useState<string | null>(result.group);
   const [id, setId] = useState(() => suggest(result.group));
   const [touched, setTouched] = useState(false);
@@ -764,7 +764,7 @@ function ProposalBody({
   };
   const accept = () => {
     const wanted = id.trim();
-    if (!isId(wanted)) return fail("id", "Use an ID like U22");
+    if (!isId(wanted)) return fail("id", "Use an ID like T12");
     if (idInUse(backlog, changelog, wanted)) return fail("id", `${wanted} is already used`);
     if (!text.trim()) return fail("title", "Write a title");
     onAccept(card, spot, { id: wanted, type, group, text, body }, { model, effort });

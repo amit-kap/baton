@@ -326,11 +326,11 @@ mod tests {
         assert!(Command::new("/bin/sh").args(["-c", cmd]).current_dir(dir).status().unwrap().success(), "{cmd}");
     }
 
-    fn board(open: &str, needs: &str) -> String {
-        format!("## Open items\n{open}\n## Needs input\n{needs}\n## Parked\n")
+    fn board(open: &str) -> String {
+        format!("## Open items\n{open}\n## Parked\n")
     }
 
-    const ASKING: &str = "- [ ] **A1** `feat` one\n  - Question: Red or blue?\n";
+    const ASKING: &str = "- **T1** `feat` one\n  Question: Red or blue?\n";
 
     fn rev(at: i64, subject: &str, backlog: String) -> (i64, String, String, String) {
         (at, subject.into(), backlog, String::new())
@@ -341,9 +341,9 @@ mod tests {
         let r = replay(
             "demo",
             &[
-                rev(100, "init", board("- [ ] **A1** `feat` one\n", "")),
-                rev(200, "A1: needs input", board("", ASKING)),
-                rev(260, "A1: answered (Baton)", board("- [ ] **A1** `feat` one\n  - Answer: Blue\n", "")),
+                rev(100, "init", board("- **T1** `feat` one\n")),
+                rev(200, "T1: needs input", board(ASKING)),
+                rev(260, "T1: answered (Baton)", board("- **T1** `feat` one\n  Question: Red or blue?\n  Answer: Blue\n")),
             ],
         );
         assert_eq!(r.len(), 2);
@@ -358,16 +358,16 @@ mod tests {
         let r = replay(
             "demo",
             &[
-                rev(10, "x", board("", ASKING)),
-                rev(20, "tidy", board("", "")),
-                rev(30, "y", board("", "- [ ] **B1** `fix` two\n  - Question: Verify failed (exit 1): boom\n")),
+                rev(10, "x", board(ASKING)),
+                rev(20, "tidy", board("")),
+                rev(30, "y", board("- **T11** `fix` two\n  Question: Verify failed (exit 1): boom\n")),
             ],
         );
         let kinds: Vec<_> = r.iter().map(|l| match l {
             AskLine::Ask(a) => format!("ask {} {}", a.item, a.cause),
             AskLine::Resolved(x) => format!("resolved {} {} {:?}", x.item, x.how, x.wait_secs),
         }).collect();
-        assert_eq!(kinds, vec!["ask A1 agent_question", "resolved A1 removed_by_hand Some(10)", "ask B1 verify_failed"]);
+        assert_eq!(kinds, vec!["ask T1 agent_question", "resolved T1 removed_by_hand Some(10)", "ask T11 verify_failed"]);
     }
 
     #[test]
@@ -381,22 +381,22 @@ mod tests {
             fs::write(project.join("changelog.md"), "# Changelog\n").unwrap();
             sh(&project, &format!("git add -A && GIT_COMMITTER_DATE='{date}' git commit -q --date='{date}' -m '{msg}'"));
         };
-        commit("init", board("- [ ] **A1** `feat` one\n", ""), "2026-01-01T10:00:00");
-        commit("A1: needs input", board("", ASKING), "2026-01-01T11:00:00");
-        commit("A1: answered (Baton)", board("- [ ] **A1** `feat` one\n  - Answer: Blue\n", ""), "2026-01-01T12:00:00");
+        commit("init", board("- **T1** `feat` one\n"), "2026-01-01T10:00:00");
+        commit("T1: needs input", board(ASKING), "2026-01-01T11:00:00");
+        commit("T1: answered (Baton)", board("- **T1** `feat` one\n  Question: Red or blue?\n  Answer: Blue\n"), "2026-01-01T12:00:00");
         fs::write(project.join("work.txt"), "x").unwrap();
-        sh(&project, "git add -A && git commit -qm 'A2: done\n\nBaton-Item: A2\nBaton-Run: 1700000300-3'");
+        sh(&project, "git add -A && git commit -qm 'T2: done\n\nBaton-Item: T2\nBaton-Run: 1700000300-3'");
 
         let home = tmp.path().join("home");
         let runs = home.join("runs/demo");
         // 1: install only.
-        let d = runs.join("a1/1700000100-1");
+        let d = runs.join("t1/1700000100-1");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("install.log"), "a\nb\nc\nd\n").unwrap();
         // 2: events with a result and a needs_input verdict.
-        let d = runs.join("a1/1700000200-2");
+        let d = runs.join("t1/1700000200-2");
         fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("prompt.md"), "Backlog item A1 (`feat`):\n\np").unwrap();
+        fs::write(d.join("prompt.md"), "Backlog item T1 (`feat`):\n\np").unwrap();
         fs::write(
             d.join("events.ndjson"),
             "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-4-7\"}\n\
@@ -405,7 +405,7 @@ mod tests {
         .unwrap();
         fs::write(d.join("verdict.json"), r#"{"status":"needs_input","summary":"","question":"Red or blue?","options":[]}"#).unwrap();
         // 3: a commit on main carries its run id.
-        let d = runs.join("a2/1700000300-3");
+        let d = runs.join("t2/1700000300-3");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("events.ndjson"), "{\"type\":\"result\",\"subtype\":\"success\",\"structured_output\":{\"status\":\"done\"}}\n").unwrap();
         fs::write(d.join("verdict.json"), "null").unwrap();
@@ -421,7 +421,7 @@ mod tests {
             })
             .collect();
         let r1 = &runs["1700000100-1"];
-        assert_eq!((r1.outcome.as_str(), r1.reason.as_str(), r1.detail.as_str(), r1.item.as_str()), ("needs_input", "install_failed", "b\nc\nd", "A1"));
+        assert_eq!((r1.outcome.as_str(), r1.reason.as_str(), r1.detail.as_str(), r1.item.as_str()), ("needs_input", "install_failed", "b\nc\nd", "T1"));
         let r2 = &runs["1700000200-2"];
         assert_eq!((r2.reason.as_str(), r2.detail.as_str(), r2.model.as_str(), r2.cost_usd, r2.turns), ("agent_asked", "Red or blue?", "opus", Some(0.5), Some(3)));
         assert_eq!(r2.verdict.as_deref(), Some("needs_input"));
@@ -486,7 +486,7 @@ mod tests {
         assert_eq!((asks_of("baton"), asks_of("duet")), (6, 14));
         let env = lines.iter().filter(|l| matches!(l, AskLine::Ask(a) if a.cause == "install_failed" || a.cause == "env_blocked")).count();
         assert_eq!(env, 15);
-        assert!(lines.iter().any(|l| matches!(l, AskLine::Resolved(r) if r.project == "baton" && r.item == "D2" && r.how == "obsolete")));
+        assert!(lines.iter().any(|l| matches!(l, AskLine::Resolved(r) if r.project == "baton" && r.item == "T2" && r.how == "obsolete")));
         let open: Vec<String> = asks::open_asks(&lines, "duet").into_iter().map(|a| a.item).collect();
         assert_eq!(open, ["C27"]);
         assert!(!runlog::read(&home).iter().any(|e| matches!(e, Entry::Run(r) if r.reason == "unknown")), "every run has a reason");

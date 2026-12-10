@@ -3,9 +3,8 @@ import { cardKey, formatCreated } from "./backlog";
 
 describe("created", () => {
   it("keys match the Rust side", () => {
-    expect(cardKey({ id: "C31", raw: "- [ ] **C31** `feat` X" })).toBe("C31");
+    expect(cardKey({ id: "T31", raw: "- **T31** `feat` X" })).toBe("T31");
     expect(cardKey({ id: null, raw: "- add an option to ungroup " })).toBe("note:add an option to ungroup");
-    expect(cardKey({ id: null, raw: "- [ ] a checked note" })).toBe("note:a checked note");
   });
   it("formats short and long", () => {
     const t = new Date(2026, 11, 3, 19, 8).getTime() / 1000;

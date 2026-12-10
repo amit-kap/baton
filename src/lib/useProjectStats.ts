@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { onBoardChanged, onRunnerChanged, readBoard, type Project } from "./api";
-import { parseBacklog } from "./backlog";
+import { parseBacklog, waiting } from "./backlog";
 
 export interface ProjectStats {
   inbox: number;
@@ -18,7 +18,10 @@ async function count(path: string): Promise<ProjectStats> {
   const board = await readBoard(path);
   if (board.backlog === null) return ZERO;
   const out = { ...ZERO };
-  for (const c of parseBacklog(board.backlog).cards) out[c.column] += 1;
+  for (const c of parseBacklog(board.backlog).cards) {
+    if (c.column === "inbox") out.inbox += 1;
+    else if (c.column === "open") out[waiting(c) ? "needs" : "open"] += 1;
+  }
   return out;
 }
 

@@ -5,6 +5,7 @@ import {
   Ban,
   Circle,
   CircleAlert,
+  CirclePause,
   CircleCheck,
   CircleDashed,
   CircleDot,
@@ -55,8 +56,10 @@ import {
   triageCard,
   triagePrompt,
   unsetCards,
+  waiting,
   type Card,
   type CardEdit,
+  type BoardColumn,
   type ColumnId,
   type DoneEntry,
   type Triaged,
@@ -96,19 +99,18 @@ interface Props {
 }
 
 interface Drop {
-  column: ColumnId;
+  column: BoardColumn;
   group: string | null;
   beforeKey: string | null;
 }
 
 type Triage = { status: "loading"; spot: Spot } | { status: "proposal"; card: Card; spot: Spot; result: TriageResult };
 
-/** Which drops are allowed: Inbox and Open trade cards, Open and Needs input trade cards, WIP and Done take none. */
-const MOVES: Record<ColumnId, ColumnId[]> = {
-  inbox: ["inbox", "open"],
-  open: ["inbox", "open", "needs"],
-  needs: ["open", "needs"],
-  wip: ["open"],
+/** Which drops are allowed: Inbox, Open and Parked trade cards; WIP, Needs input and Done are derived and take none. */
+const MOVES: Record<ColumnId, BoardColumn[]> = {
+  inbox: ["inbox", "open", "parked"],
+  open: ["inbox", "open", "parked"],
+  parked: ["inbox", "open", "parked"],
 };
 
 const firstWords = (s: string) => {
@@ -121,7 +123,7 @@ interface Lane {
   cards: Card[];
 }
 
-type HeaderId = ColumnId | "done";
+type HeaderId = BoardColumn | "done";
 
 const STATUS: Record<HeaderId, LucideIcon> = {
   inbox: CircleDashed,
@@ -129,10 +131,11 @@ const STATUS: Record<HeaderId, LucideIcon> = {
   wip: CircleDot,
   done: CircleCheck,
   needs: CircleAlert,
+  parked: CirclePause,
 };
 
 /** Left to right. */
-const ORDER: HeaderId[] = ["inbox", "open", "wip", "done", "needs"];
+const ORDER: HeaderId[] = ["inbox", "open", "wip", "done", "needs", "parked"];
 const EQUAL = Object.fromEntries(ORDER.map((id) => [id, 100 / ORDER.length]));
 const WIDTHS_KEY = "baton.columns";
 
@@ -170,7 +173,7 @@ function ColumnHeader({ id, title, count, live, children }: { id: HeaderId; titl
 const Empty = () => <p className="px-2 py-6 text-center text-sm text-foreground/70">No items</p>;
 
 /** A question the runner left for Amit under an item. */
-const QUESTION = /^\s*[-*+] Question:/i;
+const QUESTION = /^\s*Question:/i;
 
 const Indicator = () => <div className="shrink-0 rounded-full border-t-2 border-status" />;
 
@@ -207,43 +210,40 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
 
   /** The run working on this card now, if any. */
   const runOf = (c: Card) =>
-    (c.column === "open" || c.column === "wip") && c.id ? running.find((r) => r.itemId.toLowerCase() === c.id!.toLowerCase()) ?? null : null;
+    c.column === "open" && c.id ? running.find((r) => r.itemId.toLowerCase() === c.id!.toLowerCase()) ?? null : null;
   const isLive = (c: Card) => !!runOf(c);
-  const lanes = (column: ColumnId): Lane[] => {
+  const lanes = (column: BoardColumn): Lane[] => {
     const cards =
       column === "wip"
-        ? [
-            ...board.cards.filter((c) => c.column === "open" && isLive(c)).map((c) => ({ ...c, group: null })),
-            ...board.cards.filter((c) => c.column === "wip"),
-          ]
-        : board.cards.filter((c) => c.column === column && !isLive(c));
-    const section = board.sections.find((s) => s.column === column);
+        ? board.cards.filter((c) => c.column === "open" && isLive(c)).map((c) => ({ ...c, group: null }))
+        : column === "needs"
+          ? board.cards.filter((c) => c.column === "open" && waiting(c) && !isLive(c)) // T7
+          : board.cards.filter((c) => c.column === column && !isLive(c) && !(column === "open" && waiting(c)));
+    const section = board.sections.find((s) => s.column === (column === "wip" || column === "needs" ? "open" : column));
     const ungrouped = cards.filter((c) => c.group === null);
     const out: Lane[] = ungrouped.length || !section?.groups.length ? [{ group: null, cards: ungrouped }] : [];
     for (const g of section?.groups ?? []) out.push({ group: g.title, cards: cards.filter((c) => c.group === g.title) });
     return out;
   };
 
-  const lastGroup = (column: ColumnId) => {
-    const s = board.sections.find((x) => x.column === column);
-    return s?.groups.length ? s.groups[s.groups.length - 1].title : null;
-  };
+  /** Where a card dropped on the bare column goes: the milestones are only for a drop on their own lane. */
+  const lastGroup = (_column: BoardColumn) => null;
 
   const setDropIfChanged = (d: Drop) =>
     setDrop((cur) => (cur && cur.column === d.column && cur.group === d.group && cur.beforeKey === d.beforeKey ? cur : d));
 
   const dragged = board.cards.find((c) => c.key === dragKey) ?? null;
-  const accepts = (column: ColumnId) => !dragged || MOVES[dragged.column].includes(column);
+  const accepts = (column: BoardColumn) => !dragged || MOVES[dragged.column].includes(column);
 
   /** Whether this column takes the drag; if not, the cursor says so and no indicator shows. */
-  const allow = (e: React.DragEvent, column: ColumnId) => {
+  const allow = (e: React.DragEvent, column: BoardColumn) => {
     if (accepts(column)) return true;
     e.dataTransfer.dropEffect = "none";
     setDrop(null);
     return false;
   };
 
-  const overCard = (e: React.DragEvent, column: ColumnId, lane: Lane, i: number) => {
+  const overCard = (e: React.DragEvent, column: BoardColumn, lane: Lane, i: number) => {
     if (!dragKey) return;
     if (!allow(e, column)) return e.stopPropagation();
     e.preventDefault();
@@ -265,7 +265,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
       startTriage(card, { group: target.group, beforeRaw: before?.raw ?? null });
       return;
     }
-    apply((src) => moveCard(src, card, { column: target.column, group: target.group, before }));
+    apply((src) => moveCard(src, card, { column: target.column as ColumnId, group: target.group, before }));
   };
 
   // ----- triage -----
@@ -310,9 +310,9 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
 
   // ----- the card dialog -----
 
-  const columnTitle = (c: ColumnId) => COLUMNS.find((x) => x.id === c)!.title;
+  const columnTitle = (c: BoardColumn) => COLUMNS.find((x) => x.id === c)?.title ?? (c === "wip" ? "WIP" : "Needs input");
 
-  const openCard = (card: Card, column: ColumnId, live: boolean, focusAnswer = false) => {
+  const openCard = (card: Card, column: BoardColumn, live: boolean, focusAnswer = false) => {
     const run = runOf(card);
     if (live && run) {
       const { model, effort } = settingFor(settings, card.id);
@@ -441,13 +441,13 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     return `${parts.join("/")}/.baton/worktrees/${name}/${card.id!.toLowerCase()}`;
   };
 
-  const menuFor = (card: Card, column: ColumnId, live: boolean) => (api: { edit: () => void; answer: () => void }) => {
+  const menuFor = (card: Card, column: BoardColumn, live: boolean) => (api: { edit: () => void; answer: () => void }) => {
     const del: MenuEntry = { label: "Delete", icon: Trash2, destructive: true, separatorBefore: true, onSelect: () => remove(card) };
     const edit: MenuEntry = { label: "Edit", icon: Pencil, onSelect: api.edit };
     const toOpen: MenuEntry = {
-      label: "Back to Open",
+      label: "Open",
       icon: Undo2,
-      onSelect: () => apply((src) => moveCard(src, card, { column: "open", group: lastGroup("open") })),
+      onSelect: () => apply((src) => moveCard(src, card, { column: "open", group: null })),
     };
     if (live) {
       if (!card.id) return [];
@@ -462,9 +462,9 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
       onSelect: () => startTriage(card, { group: openGroups[0] ?? null, beforeRaw: null }),
     };
     if (column === "inbox") return [edit, triageEntry, del];
-    if (column === "wip") return [toOpen, del];
+    if (column === "parked") return [edit, toOpen, del];
     if (column === "needs") {
-      return [edit, ...(card.id && onAnswer ? [{ label: "Answer", icon: MessageSquareReply, onSelect: api.answer }] : []), toOpen, del];
+      return [edit, ...(card.id && onAnswer ? [{ label: "Answer", icon: MessageSquareReply, onSelect: api.answer }] : []), del];
     }
     const first = board.cards.find((c) => c.column === "open" && !isLive(c) && c.group === card.group);
     const now = settingFor(settings, card.id);
@@ -504,7 +504,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
       ...(openGroups.length
         ? [
             {
-              label: "Move to group",
+              label: "Move to milestone",
               icon: FolderInput,
               choices: openGroups.map((g) => ({
                 label: g,
@@ -514,26 +514,27 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
             } satisfies MenuEntry,
           ]
         : []),
+      { label: "Park", icon: Pause, onSelect: () => apply((src) => moveCard(src, card, { column: "parked" })) },
       { label: "Back to Inbox", icon: Inbox, onSelect: () => apply((src) => moveCard(src, card, { column: "inbox" })) },
       del,
     ];
   };
 
-  const marker = (card: Card, column: ColumnId, live: boolean) =>
+  const marker = (card: Card, column: BoardColumn, live: boolean) =>
     live
       ? undefined
       : column === "open" && !card.id
         ? { icon: Ban, text: "Won't run: not triaged" }
-        : column === "wip"
-          ? { icon: Pause, text: "Not running" }
-          : undefined;
+        : undefined;
 
   const submitNew = (title: string, body: string) => {
     const text = body.trim() ? `${title.trim()}\n${body.trim()}` : title.trim();
     if (!text) return;
     const { title: t } = splitTitle(text);
     remember({ [`note:${t.trim()}`]: Math.floor(Date.now() / 1000) });
-    apply((src) => addToInbox(src, text));
+    // T8 replaces this with the Inbox actions; until then the item gets the body it was typed with and a placeholder check.
+    const { title: head, body: rest } = splitTitle(text);
+    apply((src) => addToInbox(src, changelog, { type: "feat", title: head, body: rest || head, doneWhen: "(to be written)" }));
   };
 
   // "N" adds an item, from anywhere on the board. By key position, so it works on a Hebrew layout too.
@@ -692,7 +693,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
     </div>
   );
 
-  function renderColumn(column: ColumnId, title: string) {
+  function renderColumn(column: BoardColumn, title: string) {
     const ls = lanes(column);
     const count = ls.reduce((n, l) => n + l.cards.length, 0);
     const isTarget = drop?.column === column;
@@ -752,7 +753,6 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
                         type={card.type}
                         text={card.text}
                         body={card.body}
-                        checked={card.checked}
                         notes={column === "needs" ? (questions.length ? questions : card.extra) : undefined}
                         run={run}
                         order={runOrder.get(card.key)}

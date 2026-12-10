@@ -1,50 +1,57 @@
 /**
  * backlog.md as a board, without losing anything.
  *
+ * The file layout is Develop/AGENTS.md section 3: `# Backlog`, then `## Inbox`,
+ * `## Open items` and `## Parked`. Open items may hold `### M<n> <name>`
+ * milestones, each with a `Goal:` line. An item is `- **T12** \`bug\` Title`
+ * with an indented body that ends in `Done when:`.
+ *
  * The file stays a list of lines. Parsing only points at the lines that are
  * cards; every edit splices those lines and leaves every other byte alone:
- * prose, rules, Parked, Milestones, code fences, blank lines, line endings.
+ * headings, goal lines, blank lines, code fences, line endings.
  */
 
 import { ruleLine, type AcceptedRule } from "./proposals";
 
-export type ColumnId = "inbox" | "open" | "wip" | "needs";
+export type ColumnId = "inbox" | "open" | "parked";
 
-/** Board columns backed by backlog.md, in board order. Done comes from changelog.md. */
+/** Board columns backed by backlog.md, in file order. Done comes from changelog.md. */
 export const COLUMNS: { id: ColumnId; title: string; section: string }[] = [
   { id: "inbox", title: "Inbox", section: "Inbox" },
   { id: "open", title: "Open", section: "Open items" },
-  { id: "wip", title: "WIP", section: "In progress" },
-  { id: "needs", title: "Needs input", section: "Needs input" },
+  { id: "parked", title: "Parked", section: "Parked" },
 ];
 
+/**
+ * The columns the board shows: the three of the file, plus two it derives. `wip` holds the Open
+ * items the runner is working on; `needs` holds the Open items whose last `Question:` has no
+ * `Answer:`. Neither is a section of backlog.md. T7 builds the Needs you column on this.
+ */
+export type BoardColumn = ColumnId | "wip" | "needs";
+
 /** The canonical section order, used only to place a section that is missing. */
-const SECTION_ORDER = ["inbox", "open items", "in progress", "needs input", "parked", "milestones"];
+const SECTION_ORDER = ["inbox", "open items", "parked"];
 
 const ALIASES: Record<string, ColumnId> = {
   inbox: "inbox",
   "open items": "open",
-  open: "open",
-  "in progress": "wip",
-  wip: "wip",
-  "needs input": "needs",
+  parked: "parked",
 };
 
 export interface Card {
   /** Stable for one parse: line number plus text. */
   key: string;
   column: ColumnId;
-  /** The `###` group inside the section, if any. */
+  /** The `### M<n> <name>` milestone heading the card sits under, if any. */
   group: string | null;
   /** First line of the card. */
   line: number;
   /** Number of lines: the item and its indented continuation lines. */
   span: number;
   raw: string;
-  checked: boolean | null;
   id: string | null;
   type: string | null;
-  /** The editable text, after the bullet, checkbox, ID and type. */
+  /** The editable text, after the bullet, ID and type. */
   text: string;
   /** Where `text` starts in `raw`. */
   textStart: number;
@@ -58,8 +65,12 @@ export interface Region {
   title: string;
   /** Heading line. */
   start: number;
+  /** The last line of the heading itself: the heading, or its `Goal:` line. */
+  head: number;
   /** First line after the region. */
   end: number;
+  /** The text of the `Goal:` line under a milestone heading. */
+  goal: string | null;
 }
 
 export interface Section extends Region {
@@ -79,20 +90,19 @@ export interface Board {
 export interface DoneEntry {
   /** The line number in changelog.md: unique within one read of the file. */
   key: string;
-  /** Stable across edits: the ID, else `commit:<hash>`, else `line:<hash of the text>`. */
+  /** Stable across edits: the ID, else `line:<hash of the text>`. */
   ratingKey: string;
   id: string | null;
-  /** A bold heading in place of an ID (`- **Journey pages** \`feat\` …`). */
+  /** The title of a finished item: `Title` in `- **T9** \`bug\` Title: sentence.` */
   title: string | null;
   type: string | null;
+  /** The sentence after the title; for a dropped item, why it was dropped. */
   text: string;
-  /** The trailing commit hash (7–40 hex) or `#<PR>`, if the line ends with one. */
-  commit: string | null;
+  /** The heading it sits under: `Unreleased` or `1.0 (2026-12-20)`; null above the first heading. */
+  heading: string | null;
+  /** A `- **T5** dropped: sentence.` line. */
+  dropped: boolean;
 }
-
-const TITLE_TYPE = /^\*\*([^*]+)\*\*\s+(?:`([^`]+)`\s+)?/;
-const LEAD_TYPE = /^`([^`]+)`\s+/;
-const TRAILING_COMMIT = /\s(#\d+|[0-9a-f]{7,40})\s*$/;
 
 /** FNV-1a, 32 bits, as hex: a short stable name for a line of text. */
 function textHash(s: string): string {
@@ -104,14 +114,14 @@ function textHash(s: string): string {
   return (h >>> 0).toString(16).padStart(8, "0");
 }
 
-const ITEM = /^([-*+]) (?:\[([ xX])\] )?/;
+const ITEM = /^([-*+]) /;
 const ID_TYPE = /^\*\*([^*]+)\*\*\s+(?:`([^`]+)`\s+)?/;
-const ID_FORMAT = /^[A-Z]{1,3}[0-9]+[a-z]?$/;
+const ID_FORMAT = /^T[0-9]+$/;
 
-/** An item ID: one to three capitals, digits, an optional lowercase letter (`U22`, `C24b`). */
+/** An item ID: `T` and a number (`T12`). */
 export const isId = (s: string) => ID_FORMAT.test(s);
 
-export const TYPES = ["bug", "ux", "feat", "ax", "chore"] as const;
+export const TYPES = ["bug", "feat", "ux", "chore"] as const;
 const FENCE = /^\s*(```|~~~)/;
 
 const isBlank = (s: string | undefined) => s === undefined || s.trim() === "";
@@ -161,11 +171,10 @@ function fencedLines(lines: string[]): boolean[] {
   return out;
 }
 
-function parseItem(raw: string): Pick<Card, "checked" | "id" | "type" | "text" | "textStart"> | null {
+function parseItem(raw: string): Pick<Card, "id" | "type" | "text" | "textStart"> | null {
   const m = raw.match(ITEM);
   if (!m) return null;
   let pos = m[0].length;
-  const checked = m[2] === undefined ? null : m[2] !== " ";
   const rest = raw.slice(pos);
   const t = rest.match(ID_TYPE);
   let id: string | null = null;
@@ -176,7 +185,7 @@ function parseItem(raw: string): Pick<Card, "checked" | "id" | "type" | "text" |
     type = t[2] ?? null;
     pos += t[0].length;
   }
-  return { checked, id, type, text: raw.slice(pos), textStart: pos };
+  return { id, type, text: raw.slice(pos), textStart: pos };
 }
 
 export function parseBacklog(src: string): Board {
@@ -200,7 +209,7 @@ export function parseBacklog(src: string): Board {
       section = null;
       if (h2) {
         const title = h2[1];
-        section = { title, start: i, end: lines.length, column: ALIASES[title.toLowerCase()] ?? null, groups: [] };
+        section = { title, start: i, head: i, goal: null, end: lines.length, column: ALIASES[title.toLowerCase()] ?? null, groups: [] };
         sections.push(section);
       }
       return;
@@ -208,7 +217,8 @@ export function parseBacklog(src: string): Board {
     const h3 = l.match(/^###+ +(.+?)\s*$/);
     if (h3 && section) {
       closeGroup(i);
-      group = { title: h3[1], start: i, end: section.end };
+      const goal = lines[i + 1]?.match(/^Goal: ?(.*)$/);
+      group = { title: h3[1], start: i, head: goal ? i + 1 : i, goal: goal ? goal[1] : null, end: section.end };
       section.groups.push(group);
     }
   });
@@ -245,13 +255,13 @@ export function parseBacklog(src: string): Board {
   // Follow the file's habit for a blank line between a heading and its first item.
   let blankAfterHeading = true;
   for (const c of cards) {
-    if (/^#/.test(lines[c.line - 1] ?? "")) {
+    if (/^#|^Goal: /.test(lines[c.line - 1] ?? "")) {
       blankAfterHeading = false;
       break;
     }
     let j = c.line - 1;
     while (j >= 0 && isBlank(lines[j])) j--;
-    if (j < c.line - 1 && /^#/.test(lines[j] ?? "")) break;
+    if (j < c.line - 1 && /^#|^Goal: /.test(lines[j] ?? "")) break;
   }
 
   return { lines, eol, sections, cards, blankAfterHeading };
@@ -289,17 +299,19 @@ function placement(
     return { at, insert: [...lead, "## " + want, ...(b.blankAfterHeading ? [""] : []), ...item] };
   }
 
+  // A milestone, or else the items above the first milestone heading (all of a section that has none).
+  const first = section.groups[0];
   const region: Region =
     (group && section.groups.find((g) => g.title === group)) ||
-    (section.groups.length ? section.groups[section.groups.length - 1] : section);
+    (first ? { ...section, end: first.start } : section);
   const inRegion = b.cards.filter((c) => c.line > region.start && c.line < region.end);
   if (inRegion.length) {
     const last = inRegion[inRegion.length - 1];
     return { at: last.line + last.span, insert: item };
   }
   let j = region.end - 1;
-  while (j > region.start && isBlank(lines[j])) j--;
-  const afterHeading = j === region.start;
+  while (j > region.head && isBlank(lines[j])) j--;
+  const afterHeading = j === region.head;
   const lead = afterHeading ? (b.blankAfterHeading ? [""] : []) : [""];
   const at = j + 1;
   const trail = at < lines.length && !isBlank(lines[at]) ? [""] : [];
@@ -324,12 +336,28 @@ export function splitTitle(text: string): { title: string; body: string } {
   return { title: oneLine(first ?? ""), body: rest.join("\n").trim() };
 }
 
-/** A new Inbox note: the first line is its title, any further lines its body. */
-export function addToInbox(src: string, text: string): string {
-  const { title, body } = splitTitle(text);
-  if (!title) return src;
+/** What an item needs to be written into the file. */
+export interface NewItem {
+  type: string;
+  /** Three to eight words, one line. */
+  title: string;
+  /** What and why, in one to three sentences. */
+  body: string;
+  /** The check that proves the item: the text after `Done when:`. */
+  doneWhen: string;
+}
+
+/** The lines of an item: the title line, the body, then `Done when:`. */
+export function itemLines(id: string, item: NewItem): string[] {
+  const done = oneLine(item.doneWhen);
+  return [`- **${id}** \`${item.type}\` ${oneLine(item.title)}`, ...bodyLines(item.body), ...(done ? [`  Done when: ${done}`] : [])];
+}
+
+/** A new Inbox item with the next free ID, at the end of Inbox. */
+export function addToInbox(src: string, changelogSrc: string | null, item: NewItem): string {
+  if (!oneLine(item.title)) return src;
   const b = parseBacklog(src);
-  const { at, insert } = placement(b, "inbox", [`- ${title}`, ...bodyLines(body)], null, null);
+  const { at, insert } = placement(b, "inbox", itemLines(nextId(src, changelogSrc), item), null, null);
   return join(b, [...b.lines.slice(0, at), ...insert, ...b.lines.slice(at)]);
 }
 
@@ -397,14 +425,17 @@ export function setType(src: string, card: Card, type: string): string {
   return join(b, lines);
 }
 
-/** Every ID used in a file, anywhere (Open, Parked, Milestones, changelog). */
+/** Every item ID used in a file: item lines in backlog.md, entries in changelog.md. */
 function idsIn(src: string | null): string[] {
   if (!src) return [];
   const out: string[] = [];
-  for (const line of src.split(/\r?\n/)) {
-    const p = parseItem(line);
-    if (p?.id) out.push(p.id);
-  }
+  const lines = src.split(/\r?\n/);
+  const fenced = fencedLines(lines);
+  lines.forEach((line, i) => {
+    if (fenced[i]) return;
+    const id = parseItem(line)?.id;
+    if (id) out.push(id);
+  });
   return out;
 }
 
@@ -413,30 +444,11 @@ export function idInUse(backlogSrc: string, changelogSrc: string | null, id: str
   return [...idsIn(backlogSrc), ...idsIn(changelogSrc)].some((x) => x.toLowerCase() === want);
 }
 
-/** The next free ID for a letter: the highest number across both files, plus one. */
-export function nextId(backlogSrc: string, changelogSrc: string | null, letter: string): string {
+/** The next free ID: `T` and one more than the highest number across both files. An ID is never reused. */
+export function nextId(backlogSrc: string, changelogSrc: string | null): string {
   let max = 0;
-  for (const id of [...idsIn(backlogSrc), ...idsIn(changelogSrc)]) {
-    const m = id.match(/^([A-Z]+)([0-9]+)/);
-    if (m && m[1] === letter) max = Math.max(max, Number(m[2]));
-  }
-  return `${letter}${max + 1}`;
-}
-
-/** The ID letter most used by a group's items in Open (all Open items when the section has no groups). */
-export function groupLetter(board: Board, group: string | null): string | null {
-  const open = board.sections.find((s) => s.column === "open");
-  const scoped = board.cards.filter(
-    (c) => c.column === "open" && c.id && (open?.groups.length && group !== null ? c.group === group : true),
-  );
-  const count = new Map<string, number>();
-  for (const c of scoped) {
-    const letters = c.id!.match(/^[A-Z]+/)?.[0];
-    if (letters) count.set(letters, (count.get(letters) ?? 0) + 1);
-  }
-  let best: string | null = null;
-  for (const [l, n] of count) if (best === null || n > count.get(best)!) best = l;
-  return best;
+  for (const id of [...idsIn(backlogSrc), ...idsIn(changelogSrc)]) max = Math.max(max, Number(id.slice(1)));
+  return `T${max + 1}`;
 }
 
 export interface Triaged {
@@ -450,8 +462,9 @@ export interface Triaged {
 }
 
 /**
- * Turn an Inbox note into an item in Open: `- [ ] **ID** \`type\` title` and its body, at
- * the end of its group, or before `before` when that card is in the group.
+ * Turn an Inbox note into an item in Open: `- **ID** \`type\` title` and its body, at
+ * the end of its milestone, or before `before` when that card is in the same one.
+ * T8 removes the triage this serves.
  */
 export function triageCard(src: string, card: Card, t: Triaged, before: Card | null = null): string {
   const b = parseBacklog(src);
@@ -459,9 +472,15 @@ export function triageCard(src: string, card: Card, t: Triaged, before: Card | n
   const text = oneLine(t.text);
   if (!text) return src;
   const body = t.body?.trim() ? bodyLines(t.body) : card.extra.filter((l) => l.trim() !== "");
-  const item = [`- [ ] **${t.id}** \`${t.type}\` ${text}`, ...body];
+  const item = [`- **${t.id}** \`${t.type}\` ${text}`, ...body];
   const anchor = before && before.column === "open" && before.group === t.group ? before : null;
   return spliceMove(b, card, item, { column: "open", group: t.group, before: anchor });
+}
+
+/** Whether the item's last `Question:` line has no `Answer:` after it: it is not built until Amit answers. */
+export function waiting(card: Pick<Card, "extra">): boolean {
+  const at = (re: RegExp) => card.extra.reduce((n, l, i) => (re.test(l.trim()) ? i : n), -1);
+  return at(/^Question:/) > at(/^Answer:/);
 }
 
 /** The `**Types:**` line of a backlog, if it has one. */
@@ -611,7 +630,7 @@ export function triagePrompt(board: Board, changelogSrc: string | null, note: st
     parts.push(...done.map((d) => `  - ${d.id ?? d.title ?? d.type ?? "done"}: ${brief(d.text)}`));
   }
   parts.push(
-    "letter is one capital letter for the ID, used only when the group has no IDs yet. duplicateOf is the ID of an existing item this repeats, or null.",
+    "duplicateOf is the ID of an existing item this repeats, or null.",
     `model and effort: ${ruleText(rules)}`,
   );
   return parts.join("\n");
@@ -625,7 +644,6 @@ export interface TriageResult {
   /** The title. */
   text: string;
   body: string;
-  letter: string;
   duplicateOf: string | null;
 }
 
@@ -634,7 +652,6 @@ export function parseTriage(json: string, groups: string[]): TriageResult {
   const v = JSON.parse(json) as Partial<TriageResult> & { title?: string };
   const type = TYPES.includes(v.type as (typeof TYPES)[number]) ? (v.type as string) : "feat";
   const group = groups.length ? (groups.includes(v.group ?? "") ? (v.group as string) : groups[0]) : null;
-  const letter = /^[A-Z]$/.test(v.letter ?? "") ? (v.letter as string) : "X";
   const dup = typeof v.duplicateOf === "string" && isId(v.duplicateOf) ? v.duplicateOf : null;
   const body = String(v.body ?? "")
     .split(/\r?\n/)
@@ -642,60 +659,60 @@ export function parseTriage(json: string, groups: string[]): TriageResult {
     .filter(Boolean)
     .join("\n");
   const { model, effort } = repairSetting(v.model, v.effort);
-  return { type, group, model, effort, text: oneLine(String(v.title ?? v.text ?? "")), body, letter, duplicateOf: dup };
+  return { type, group, model, effort, text: oneLine(String(v.title ?? v.text ?? "")), body, duplicateOf: dup };
 }
 
-/** The latest `changelog.md` entries, in file order (newest first by the flow's format). */
+/** `## Unreleased` or `## 1.0 (2026-12-20)`: the text after `## `. */
+const HEADING = /^## +(.+?)\s*$/;
+/** A finished item: `- **T9** \`bug\` Title: one sentence.` */
+const LANDED = /^- \*\*(T[0-9]+)\*\* `([^`]+)` (.+?): (.+)$/;
+/** A dropped item: `- **T5** dropped: why.` */
+const DROPPED = /^- \*\*(T[0-9]+)\*\* dropped: (.+)$/;
+
+/** The `changelog.md` entries, in file order (newest first, `## Unreleased` on top). */
 export function parseChangelog(src: string, limit = 20): DoneEntry[] {
   const { lines } = splitLines(src);
   const fenced = fencedLines(lines);
   const out: DoneEntry[] = [];
   const used = new Set<string>();
-  const push = (i: number, id: string | null, title: string | null, type: string | null, text: string) => {
-    const commit = text.match(TRAILING_COMMIT)?.[1] ?? null;
-    // The newest line (first in the file) keeps a key; an older line with the
-    // same ID falls back to its commit, and one with the same commit to its text.
-    const keys = [id, commit && `commit:${commit}`, `line:${textHash(text.trim())}`].filter((k): k is string => !!k);
-    const ratingKey = keys.find((k) => !used.has(k)) ?? keys[keys.length - 1];
-    used.add(ratingKey);
-    out.push({ key: `${i}`, ratingKey, id, title, type, text, commit });
-  };
+  let heading: string | null = null;
   for (let i = 0; i < lines.length && out.length < limit; i++) {
     if (fenced[i]) continue;
-    const parsed = parseItem(lines[i]);
-    if (!parsed) continue;
-    if (parsed.id) {
-      push(i, parsed.id, null, parsed.type, parsed.text);
+    const h = lines[i].match(HEADING);
+    if (h) {
+      heading = h[1];
       continue;
     }
-    // Nested bullets are notes on the line above, not entries.
-    if (/^\s/.test(lines[i])) continue;
-    const t = parsed.text.match(TITLE_TYPE);
-    if (t) {
-      push(i, null, t[1], t[2] ?? null, parsed.text.slice(t[0].length));
-      continue;
-    }
-    const lead = parsed.text.match(LEAD_TYPE);
-    push(i, null, null, lead?.[1] ?? null, lead ? parsed.text.slice(lead[0].length) : parsed.text);
+    const landed = lines[i].match(LANDED);
+    const dropped = landed ? null : lines[i].match(DROPPED);
+    // Anything else (nested bullets, prose) is not an entry.
+    if (!landed && !dropped) continue;
+    const id = (landed ?? dropped)![1];
+    const text = landed ? landed[4] : dropped![2];
+    // An ID is used once, so it is the key; a repeat falls back to the text.
+    const keys = [id, `line:${textHash(lines[i].trim())}`];
+    const ratingKey = keys.find((k) => !used.has(k)) ?? keys[keys.length - 1];
+    used.add(ratingKey);
+    out.push({ key: `${i}`, ratingKey, id, title: landed ? landed[3] : null, type: landed ? landed[2] : null, text, heading, dropped: !!dropped });
   }
   return out;
 }
 
-const DAY_HEADING = /^##\s+(\d{4}-\d{2}-\d{2})\b/;
+/** `1.0 (2026-12-20)` -> the date. */
+const VERSION_DATE = /\((\d{4}-\d{2}-\d{2})\)\s*$/;
 
 const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-/** How much is finished: every `changelog.md` entry, and those under today's and the last seven days' date headings. */
+/**
+ * How much is finished: every `changelog.md` entry, and those whose version heading is dated
+ * today or in the last seven days. Entries under `## Unreleased` have no date and count in the total only.
+ */
 export function doneStats(src: string, now = new Date()): { total: number; today: number; week: number } {
-  const { lines } = splitLines(src);
   const today = isoDay(now);
   const weekStart = isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6));
   const out = { total: 0, today: 0, week: 0 };
-  let at = 0;
-  let day: string | null = null;
   for (const entry of parseChangelog(src, Infinity)) {
-    const line = Number(entry.key);
-    for (; at < line; at++) day = lines[at].match(DAY_HEADING)?.[1] ?? day;
+    const day = entry.heading?.match(VERSION_DATE)?.[1] ?? null;
     out.total += 1;
     if (day === today) out.today += 1;
     if (day !== null && day >= weekStart && day <= today) out.week += 1;
@@ -706,7 +723,7 @@ export function doneStats(src: string, now = new Date()): { total: number; today
 /** The key Baton stores a card's created time under; matches `created::key_of` in Rust. */
 export function cardKey(card: Pick<Card, "id" | "raw">): string {
   if (card.id) return card.id;
-  const rest = card.raw.trimStart().replace(/^[-*+] /, "").replace(/^\[[ xX]\] /, "");
+  const rest = card.raw.trimStart().replace(/^[-*+] /, "");
   return `note:${rest.trim()}`;
 }
 

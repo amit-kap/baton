@@ -18,7 +18,6 @@ pub type Created = HashMap<String, i64>;
 pub fn key_of(line: &str) -> Option<String> {
     let t = line.trim_start();
     let rest = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ "))?;
-    let rest = ["[ ] ", "[x] ", "[X] "].iter().find_map(|c| rest.strip_prefix(c)).unwrap_or(rest);
     if let Some(r) = rest.strip_prefix("**") {
         if let Some(end) = r.find("**") {
             let id = &r[..end];
@@ -73,7 +72,7 @@ mod tests {
 
     #[test]
     fn keys() {
-        assert_eq!(key_of("- [ ] **C31** `feat` Ungroup a frame").as_deref(), Some("C31"));
+        assert_eq!(key_of("- **T31** `feat` Ungroup a frame").as_deref(), Some("T31"));
         assert_eq!(key_of("- add an option to ungroup").as_deref(), Some("note:add an option to ungroup"));
         assert_eq!(key_of("- **Clinic merged** `ux` x").as_deref(), Some("note:**Clinic merged** `ux` x"));
         assert_eq!(key_of("## Inbox"), None);
@@ -82,11 +81,11 @@ mod tests {
 
     #[test]
     fn first_commit_wins_and_bodies_are_skipped() {
-        let log = "\x1e100\n\ndiff --git a/backlog.md b/backlog.md\n+++ b/backlog.md\n@@ -1,0 +2 @@\n+- [ ] **A1** `feat` One\n+  body line\n+- raw note\n\
-                   \x1e200\n+++ b/backlog.md\n@@ -2 +2,2 @@\n-- [ ] **A1** `feat` One\n+- [ ] **A1** `feat` One, reworded\n+- [ ] **A2** `bug` Two\n";
+        let log = "\x1e100\n\ndiff --git a/backlog.md b/backlog.md\n+++ b/backlog.md\n@@ -1,0 +2 @@\n+- **T1** `feat` One\n+  body line\n+- raw note\n\
+                   \x1e200\n+++ b/backlog.md\n@@ -2 +2,2 @@\n-- **T1** `feat` One\n+- **T1** `feat` One, reworded\n+- **T2** `bug` Two\n";
         let c = parse_log(log);
-        assert_eq!(c.get("A1"), Some(&100));
-        assert_eq!(c.get("A2"), Some(&200));
+        assert_eq!(c.get("T1"), Some(&100));
+        assert_eq!(c.get("T2"), Some(&200));
         assert_eq!(c.get("note:raw note"), Some(&100));
         assert_eq!(c.len(), 3);
     }
@@ -98,9 +97,9 @@ mod tests {
         let sh = |c: &str| assert!(Command::new("/bin/sh").args(["-c", c]).current_dir(d).status().unwrap().success(), "{c}");
         sh("git init -q && git config user.name T && git config user.email t@t");
         sh("printf '## Inbox\\n\\n- first note\\n' > backlog.md && git add -A && GIT_COMMITTER_DATE='2026-01-01T10:00:00Z' git commit -qm a");
-        sh("printf '## Inbox\\n\\n- first note\\n\\n## Open items\\n\\n- [ ] **B1** `feat` X\\n' > backlog.md && git add -A && GIT_COMMITTER_DATE='2026-01-02T10:00:00Z' git commit -qm b");
+        sh("printf '## Inbox\\n\\n- first note\\n\\n## Open items\\n\\n- **T3** `feat` X\\n' > backlog.md && git add -A && GIT_COMMITTER_DATE='2026-01-02T10:00:00Z' git commit -qm b");
         let c = from_git(d);
         assert_eq!(c.get("note:first note"), Some(&1767261600));
-        assert_eq!(c.get("B1"), Some(&1767348000));
+        assert_eq!(c.get("T3"), Some(&1767348000));
     }
 }

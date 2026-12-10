@@ -1240,7 +1240,7 @@ impl Manager {
 
     // ----- Needs input -----
 
-    /// Amit's answer: the card goes back to the top of Open with it.
+    /// Amit's answer: written under the item's last question; the item keeps its place. (T7)
     pub fn answer(&self, project: &str, id: &str, answer: &str) -> Result<(), String> {
         let a = answer.trim();
         if a.is_empty() {
@@ -1249,7 +1249,7 @@ impl Manager {
         {
             let _g = self.asks_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             runner::backlog_commit(Path::new(project), &format!("{id}: answered (Baton)"), |src| {
-                bookkeeping::move_item(src, id, "Open items", Some(&format!("Answer: {a}")))
+                bookkeeping::add_note(src, id, &format!("Answer: {a}"))
             })?;
             let name = runner::project_name(Path::new(project));
             let open = asks::open_asks(&asks::read(&self.home), &name);
@@ -1382,19 +1382,19 @@ mod tests {
         let m = Manager::new(tmp.path().join("home"), String::new(), Box::new(|| {}));
         let p = tmp.path().join("projects/demo").to_string_lossy().to_string();
         assert!(m.card_models(&p).is_empty());
-        m.set_card_model(&p, "A1", Some("opus".into()), Some("high".into())).unwrap();
-        m.set_card_model(&p, "A2", Some("haiku".into()), None).unwrap();
+        m.set_card_model(&p, "T1", Some("opus".into()), Some("high".into())).unwrap();
+        m.set_card_model(&p, "T2", Some("haiku".into()), None).unwrap();
         let all = m.card_models(&p);
-        assert_eq!(all["A1"], CardModel { model: Some("opus".into()), effort: Some("high".into()) });
-        assert_eq!(all["A2"].effort, None);
+        assert_eq!(all["T1"], CardModel { model: Some("opus".into()), effort: Some("high".into()) });
+        assert_eq!(all["T2"].effort, None);
         assert!(tmp.path().join("home/models/demo.json").exists());
         assert!(!tmp.path().join("home/models/demo.json.tmp").exists());
-        assert!(m.set_card_model(&p, "A1", Some("gpt".into()), None).unwrap_err().contains("Unknown model"));
-        assert!(m.set_card_model(&p, "A1", None, Some("max".into())).unwrap_err().contains("Unknown effort"));
-        assert_eq!(m.card_models(&p)["A1"].model.as_deref(), Some("opus"));
-        m.set_card_model(&p, "a1", None, None).unwrap();
-        assert!(!m.card_models(&p).contains_key("A1"));
-        assert!(m.card_models(&p).contains_key("A2"));
+        assert!(m.set_card_model(&p, "T1", Some("gpt".into()), None).unwrap_err().contains("Unknown model"));
+        assert!(m.set_card_model(&p, "T1", None, Some("max".into())).unwrap_err().contains("Unknown effort"));
+        assert_eq!(m.card_models(&p)["T1"].model.as_deref(), Some("opus"));
+        m.set_card_model(&p, "t1", None, None).unwrap();
+        assert!(!m.card_models(&p).contains_key("T1"));
+        assert!(m.card_models(&p).contains_key("T2"));
     }
 
     #[test]
@@ -1417,18 +1417,18 @@ mod tests {
         let p = tmp.path().join("projects/demo").to_string_lossy().to_string();
         assert!(m.get_ratings(&p).is_empty());
         let input = RatingInput { score: Some(4), note: Some("good".into()), tag: Some("wrong look".into()), ..Default::default() };
-        m.set_rating(&p, "D1", Some(input)).unwrap();
+        m.set_rating(&p, "T1", Some(input)).unwrap();
         m.set_rating(&p, "commit:abc1234", Some(RatingInput { skipped: true, ..Default::default() })).unwrap();
         let all = m.get_ratings(&p);
-        assert_eq!((all["D1"].score, all["D1"].note.as_deref(), all["D1"].tag.as_deref()), (Some(4), Some("good"), Some("wrong look")));
-        assert!(all["D1"].at > 0 && all["commit:abc1234"].skipped);
+        assert_eq!((all["T1"].score, all["T1"].note.as_deref(), all["T1"].tag.as_deref()), (Some(4), Some("good"), Some("wrong look")));
+        assert!(all["T1"].at > 0 && all["commit:abc1234"].skipped);
         assert!(tmp.path().join("home/ratings/demo.json").exists());
         assert!(!tmp.path().join("home/ratings/demo.json.tmp").exists());
-        assert!(m.set_rating(&p, "D1", Some(RatingInput { score: Some(9), ..Default::default() })).is_err());
-        assert!(m.set_rating(&p, "D1", Some(RatingInput { score: Some(3), tag: Some("meh".into()), ..Default::default() })).is_err());
-        assert_eq!(m.get_ratings(&p)["D1"].score, Some(4));
-        m.set_rating(&p, "D1", None).unwrap();
-        assert!(!m.get_ratings(&p).contains_key("D1"));
+        assert!(m.set_rating(&p, "T1", Some(RatingInput { score: Some(9), ..Default::default() })).is_err());
+        assert!(m.set_rating(&p, "T1", Some(RatingInput { score: Some(3), tag: Some("meh".into()), ..Default::default() })).is_err());
+        assert_eq!(m.get_ratings(&p)["T1"].score, Some(4));
+        m.set_rating(&p, "T1", None).unwrap();
+        assert!(!m.get_ratings(&p).contains_key("T1"));
         assert!(m.get_ratings(&p).contains_key("commit:abc1234"));
     }
 
@@ -1437,18 +1437,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let m = Manager::new(tmp.path().join("home"), String::new(), Box::new(|| {}));
         let p = tmp.path().join("projects/demo").to_string_lossy().to_string();
-        m.set_card_model(&p, "A1", Some("opus".into()), Some("high".into())).unwrap();
-        assert!(m.settings_for(&p, "A1").agent_cmd.contains("--model opus --effort high"));
-        assert!(m.settings_for(&p, "A2").agent_cmd.contains("--model sonnet --effort medium"));
+        m.set_card_model(&p, "T1", Some("opus".into()), Some("high".into())).unwrap();
+        assert!(m.settings_for(&p, "T1").agent_cmd.contains("--model opus --effort high"));
+        assert!(m.settings_for(&p, "T2").agent_cmd.contains("--model sonnet --effort medium"));
         // The project default fills what an item does not set itself.
         m.set_card_model(&p, PROJECT_KEY, Some("haiku".into()), Some("low".into())).unwrap();
-        assert!(m.settings_for(&p, "A2").agent_cmd.contains("--model haiku --effort low"));
-        assert!(m.settings_for(&p, "A1").agent_cmd.contains("--model opus --effort high"));
-        m.set_card_model(&p, "A3", Some("opus".into()), None).unwrap();
-        assert!(m.settings_for(&p, "A3").agent_cmd.contains("--model opus --effort low"));
+        assert!(m.settings_for(&p, "T2").agent_cmd.contains("--model haiku --effort low"));
+        assert!(m.settings_for(&p, "T1").agent_cmd.contains("--model opus --effort high"));
+        m.set_card_model(&p, "T3", Some("opus".into()), None).unwrap();
+        assert!(m.settings_for(&p, "T3").agent_cmd.contains("--model opus --effort low"));
         // A stand-in agent runs as written, with nothing appended.
         m.set_config(Config { agent_cmd: "true".into(), ..Config::default() });
-        assert_eq!(m.settings_for(&p, "A1").agent_cmd, "true");
+        assert_eq!(m.settings_for(&p, "T1").agent_cmd, "true");
     }
 
     #[test]
@@ -1540,13 +1540,13 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
         fs::write(project.join("AGENTS.md"), "Verify: `true`\n").unwrap();
-        fs::write(project.join("backlog.md"), "## Open items\n- [ ] **A1** `feat` one\n- [ ] **A2** `feat` two\n- [ ] **A3** `feat` ask\n\n## Parked\n").unwrap();
+        fs::write(project.join("backlog.md"), "## Open items\n- **T1** `feat` one\n- **T2** `feat` two\n- **T3** `feat` ask\n\n## Parked\n").unwrap();
         sh(&project, "git add -A && git commit -qm init");
         let home = tmp.path().join("home");
         let m = Manager::new(home.clone(), std::env::var("PATH").unwrap(), Box::new(|| {}));
-        // The fake agent asks a question on A3, else writes a file named after the item.
+        // The fake agent asks a question on T3, else writes a file named after the item.
         let agent = r#"p=$(cat); id=$(printf '%s' "$p" | sed -n 's/^Backlog item \([A-Z0-9]*\).*/\1/p' | head -1);
-if [ "$id" = A3 ]; then printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"status":"needs_input","summary":"","question":"Red or blue?"}}';
+if [ "$id" = T3 ]; then printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"status":"needs_input","summary":"","question":"Red or blue?"}}';
 else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"structured_output\":{\"status\":\"done\",\"summary\":\"Did $id.\",\"question\":\"\"}}"; fi"#;
         m.set_config(Config { agent_cmd: agent.into(), ..Config::default() });
         let p = project.to_string_lossy().to_string();
@@ -1560,41 +1560,39 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let state = m.snapshot(&[p.clone()]).projects.into_iter().next().unwrap();
         assert_eq!(state.mode, Mode::Stopped);
         assert_eq!(state.message.as_deref(), None);
-        assert!(project.join("A1.txt").exists() && project.join("A2.txt").exists());
+        assert!(project.join("T1.txt").exists() && project.join("T2.txt").exists());
         let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
-        let needs = backlog.find("## Needs input").expect("Needs input section");
-        assert!(backlog[needs..].contains("- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n"), "{backlog}");
+        assert!(backlog.contains("- **T3** `feat` ask\n  Question: Red or blue?\n"), "the question stays on the item in Open items: {backlog}");
+        assert!(!backlog.contains("## Needs input"), "{backlog}");
 
         // The run log: a start event, then one run line per item.
         let log = runlog::read(&home);
         assert!(log.iter().any(|e| matches!(e, runlog::Entry::Event(ev) if ev.event == "start" && ev.project == "demo")), "{log:?}");
         let runs: Vec<&runlog::RunRecord> = log.iter().filter_map(|e| if let runlog::Entry::Run(r) = e { Some(r) } else { None }).collect();
         let seen: Vec<(&str, &str, &str)> = runs.iter().map(|r| (r.item.as_str(), r.outcome.as_str(), r.reason.as_str())).collect();
-        assert_eq!(seen, [("A1", "done", "done"), ("A2", "done", "done"), ("A3", "needs_input", "agent_asked")]);
+        assert_eq!(seen, [("T1", "done", "done"), ("T2", "done", "done"), ("T3", "needs_input", "agent_asked")]);
         assert!(runs.iter().all(|r| r.item_type.as_deref() == Some("feat")), "{runs:?}");
         assert!(runs.iter().all(|r| r.project == "demo" && r.model == DEFAULT_MODEL && r.effort == DEFAULT_EFFORT && r.attempt == 1));
 
         // The question is logged once, as an open ask.
         let open = asks::open_asks(&asks::read(&home), "demo");
         assert_eq!(open.len(), 1, "{open:?}");
-        assert_eq!((open[0].item.as_str(), open[0].cause.as_str(), open[0].question.as_str()), ("A3", "agent_question", "Red or blue?"));
+        assert_eq!((open[0].item.as_str(), open[0].cause.as_str(), open[0].question.as_str()), ("T3", "agent_question", "Red or blue?"));
         m.reconcile(&p);
         assert_eq!(asks::read(&home).len(), 1, "a card still waiting is left alone");
 
-        // Answering puts it back on top of Open with the answer; the next run sees it.
-        m.answer(&p, "A3", "Blue").unwrap();
+        // Answering writes the answer under the question; the item keeps its place and the next run builds it.
+        m.answer(&p, "T3", "Blue").unwrap();
         let lines = asks::read(&home);
         assert_eq!(lines.len(), 2, "{lines:?}");
         let asks::AskLine::Resolved(r) = &lines[1] else { panic!("{lines:?}") };
-        assert_eq!((r.item.as_str(), r.how.as_str(), r.answer.as_str(), r.ask_at), ("A3", "answered_in_app", "Blue", Some(open[0].at)));
+        assert_eq!((r.item.as_str(), r.how.as_str(), r.answer.as_str(), r.ask_at), ("T3", "answered_in_app", "Blue", Some(open[0].at)));
         assert!(r.wait_secs.is_some_and(|w| w >= 0), "{r:?}");
         m.reconcile(&p);
         assert_eq!(asks::read(&home).len(), 2, "an in-app answer is not also a hand edit");
         let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
-        let open = backlog.find("## Open items").unwrap();
-        let needs = backlog.find("## Needs input").unwrap();
-        assert!(backlog[open..needs].contains("- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n  - Answer: Blue\n"), "{backlog}");
-        assert_eq!(bookkeeping::first_open_item(&backlog, &[]).unwrap().id, "A3");
+        assert!(backlog.contains("- **T3** `feat` ask\n  Question: Red or blue?\n  Answer: Blue\n"), "{backlog}");
+        assert_eq!(bookkeeping::first_open_item(&backlog, &[]).unwrap().id, "T3");
 
         // State survives a restart; recovery leaves it stopped.
         assert!(state_file(&home, &p).exists());
@@ -1606,25 +1604,25 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let project = tmp.path().join("projects/demo");
         fs::create_dir_all(&project).unwrap();
         sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
-        let waiting = "## Open items\n\n## Needs input\n- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n\n## Parked\n";
+        let waiting = "## Open items\n- **T3** `feat` ask\n  Question: Red or blue?\n\n## Parked\n";
         fs::write(project.join("backlog.md"), waiting).unwrap();
         sh(&project, "git add -A && git commit -qm init");
         let home = tmp.path().join("home");
         let m = Manager::new(home.clone(), String::new(), Box::new(|| {}));
         let p = project.to_string_lossy().to_string();
-        let ask = asks::Ask { v: 1, project: "demo".into(), at: 1, item: "A3".into(), cause: "agent_question".into(), question: "Red or blue?".into(), ..Default::default() };
+        let ask = asks::Ask { v: 1, project: "demo".into(), at: 1, item: "T3".into(), cause: "agent_question".into(), question: "Red or blue?".into(), ..Default::default() };
         asks::append(&home, &asks::AskLine::Ask(ask));
         m.reconcile(&p);
         assert_eq!(asks::read(&home).len(), 1, "still waiting");
 
-        // Amit moves the card to Open with an answer, not yet committed.
-        let edited = "## Open items\n- [ ] **A3** `feat` ask\n  - Question: Red or blue?\n  - Answer: Green\n\n## Needs input\n\n## Parked\n";
+        // Amit writes an answer on the item, not yet committed.
+        let edited = "## Open items\n- **T3** `feat` ask\n  Question: Red or blue?\n  Answer: Green\n\n## Parked\n";
         fs::write(project.join("backlog.md"), edited).unwrap();
         m.reconcile(&p);
         let lines = asks::read(&home);
         assert_eq!(lines.len(), 2, "{lines:?}");
         let asks::AskLine::Resolved(r) = &lines[1] else { panic!("{lines:?}") };
-        assert_eq!((r.project.as_str(), r.item.as_str(), r.how.as_str(), r.answer.as_str()), ("demo", "A3", "edited_by_hand", "Green"));
+        assert_eq!((r.project.as_str(), r.item.as_str(), r.how.as_str(), r.answer.as_str()), ("demo", "T3", "edited_by_hand", "Green"));
         assert_eq!(r.ask_at, Some(1));
         m.reconcile(&p);
         assert_eq!(asks::read(&home).len(), 2);
@@ -1659,14 +1657,14 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let home = tmp.path().join("home");
         let p = tmp.path().join("p").to_string_lossy().to_string();
         let mut state = ProjectState { mode: Mode::Running, path: p.clone(), ..Default::default() };
-        state.set_running(vec![Current { item_id: "A1".into(), ..Default::default() }]);
+        state.set_running(vec![Current { item_id: "T1".into(), ..Default::default() }]);
         write_json(&state_file(&home, &p), &state);
         let m = Manager::new(home.clone(), String::new(), Box::new(|| {}));
         m.recover(&[p]);
         let log = runlog::read(&home);
         assert_eq!(log.len(), 1, "{log:?}");
         let runlog::Entry::Event(e) = &log[0] else { panic!("{log:?}") };
-        assert_eq!((e.event.as_str(), e.item.as_deref(), e.project.as_str()), ("crash_recovery", Some("A1"), "p"));
+        assert_eq!((e.event.as_str(), e.item.as_deref(), e.project.as_str()), ("crash_recovery", Some("T1"), "p"));
     }
 
     #[test]
@@ -1686,12 +1684,12 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         assert_eq!(s.max_items, 1);
         assert_eq!(s.running.len(), 1, "the old current becomes the list");
         assert_eq!(s.running[0].item_id, "X");
-        m.update(&p, |s| s.set_running(vec![Current { item_id: "A1".into(), ..Default::default() }, Current { item_id: "A2".into(), ..Default::default() }]));
+        m.update(&p, |s| s.set_running(vec![Current { item_id: "T1".into(), ..Default::default() }, Current { item_id: "T2".into(), ..Default::default() }]));
         let s = m.snapshot(&[p.clone()]).projects.into_iter().next().unwrap();
-        assert_eq!(s.current.as_ref().unwrap().item_id, "A1", "current is the first running item");
+        assert_eq!(s.current.as_ref().unwrap().item_id, "T1", "current is the first running item");
         let v = serde_json::to_value(&s).unwrap();
-        assert_eq!(v["running"][1]["itemId"], "A2");
-        assert_eq!(v["current"]["itemId"], "A1");
+        assert_eq!(v["running"][1]["itemId"], "T2");
+        assert_eq!(v["current"]["itemId"], "T1");
         assert_eq!(v["maxItems"], 1);
         m.set_max_items(&p, 9);
         assert_eq!(m.snapshot(&[p.clone()]).projects[0].max_items, 3);
@@ -1715,11 +1713,11 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         }));
         assert!(m.card_updated(&p).is_empty());
         let st = |sig: &str, at| Stamp { sig: sig.into(), at };
-        m.record_updated(&p, HashMap::from([("A1".into(), st("a", 1)), ("A2".into(), st("b", 2))]), &[]);
-        m.record_updated(&p, HashMap::from([("A1".into(), st("a2", 5))]), &["A2".to_string(), "none".to_string()]);
+        m.record_updated(&p, HashMap::from([("T1".into(), st("a", 1)), ("T2".into(), st("b", 2))]), &[]);
+        m.record_updated(&p, HashMap::from([("T1".into(), st("t2", 5))]), &["T2".to_string(), "none".to_string()]);
         let all = m.card_updated(&p);
         assert_eq!(all.len(), 1);
-        assert_eq!(all["A1"], st("a2", 5));
+        assert_eq!(all["T1"], st("t2", 5));
         assert!(tmp.path().join("home/updated/demo.json").exists());
         assert!(!tmp.path().join("home/updated/demo.json.tmp").exists());
         assert_eq!(n.load(Ordering::SeqCst), 2);
@@ -1736,7 +1734,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         fs::create_dir_all(&marks).unwrap();
         sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
         fs::write(project.join("AGENTS.md"), format!("Verify: `{verify}`\n")).unwrap();
-        let open: String = items.iter().map(|id| format!("- [ ] **{id}** `feat` item {id}\n")).collect();
+        let open: String = items.iter().map(|id| format!("- **{id}** `feat` item {id}\n")).collect();
         fs::write(project.join("backlog.md"), format!("## Open items\n{open}\n## Parked\n")).unwrap();
         fs::write(project.join("changelog.md"), "# Changelog\n").unwrap();
         sh(&project, "git add -A && git commit -qm init");
@@ -1815,10 +1813,10 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         fs::create_dir_all(&project).unwrap();
         sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
         fs::write(project.join("AGENTS.md"), "Verify: `true`\n\nA test project. Do only what the item says.\n").unwrap();
-        let item = |id: &str| format!("- [ ] **{id}** `chore` Write {id}.txt\n  Create the file `{id}.txt` containing the single line `{id}`. Change nothing else.\n");
-        let all: &[&str] = if only_blocked { &["A3", "A4"] } else { &["A1", "A2", "A3", "A4"] };
+        let item = |id: &str| format!("- **{id}** `chore` Write {id}.txt\n  Create the file `{id}.txt` containing the single line `{id}`. Change nothing else.\n");
+        let all: &[&str] = if only_blocked { &["T3", "T4"] } else { &["T1", "T2", "T3", "T4"] };
         let open: String = all.iter().map(|id| item(id)).collect();
-        fs::write(project.join("backlog.md"), format!("## Open items\n{open}\n## In progress\n\n## Needs input\n\n## Parked\n")).unwrap();
+        fs::write(project.join("backlog.md"), format!("## Open items\n{open}\n## Parked\n")).unwrap();
         fs::write(project.join("changelog.md"), "# Changelog\n\n## Unreleased\n").unwrap();
         sh(&project, "git add -A && git commit -qm init");
         let p = project.to_string_lossy().to_string();
@@ -1849,7 +1847,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         // 1. Two items in flight, then Stop now.
         m.start(&p).unwrap();
         wait("two in flight", 120, Box::new(|| state(&m).running.len() == 2));
-        assert_eq!(ids(&state(&m)), ["A1", "A2"]);
+        assert_eq!(ids(&state(&m)), ["T1", "T2"]);
         wait("an agent working", 180, Box::new(|| state(&m).running.iter().any(|c| c.phase == "agent")));
         std::thread::sleep(Duration::from_secs(3));
         eprintln!("   phases at Stop now: {:?}", state(&m).running.iter().map(|c| (c.item_id.clone(), c.phase.clone())).collect::<Vec<_>>());
@@ -1860,22 +1858,22 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let s = state(&m);
         assert_eq!(s.mode, Mode::Stopped);
         assert!(s.running.is_empty() && s.current.is_none(), "{:?}", s.running);
-        assert!(!landed("A1") && !landed("A2"), "nothing landed");
-        assert!(s.attempts.get("A1").copied().unwrap_or(0) == 0, "Stop is not an attempt: {:?}", s.attempts);
+        assert!(!landed("T1") && !landed("T2"), "nothing landed");
+        assert!(s.attempts.get("T1").copied().unwrap_or(0) == 0, "Stop is not an attempt: {:?}", s.attempts);
         let strays = Command::new("pgrep").args(["-f", &runner::worktree_root(&project).to_string_lossy()]).output().unwrap();
         assert!(String::from_utf8_lossy(&strays.stdout).trim().is_empty(), "no agent left running");
 
         // 2. A usage hold while two run: both finish, nothing new starts.
         m.start(&p).unwrap();
         wait("two in flight again", 120, Box::new(|| state(&m).running.len() == 2));
-        assert_eq!(ids(&state(&m)), ["A1", "A2"], "the stopped items run first");
+        assert_eq!(ids(&state(&m)), ["T1", "T2"], "the stopped items run first");
         let before = Config { ..m.config.lock().unwrap().clone() };
         m.set_config(Config { five_hour_hold: 0.0, weekly_hold: 0.0, ..before.clone() });
-        wait("A1 and A2 land", 600, Box::new(|| landed("A1") && landed("A2")));
+        wait("T1 and T2 land", 600, Box::new(|| landed("T1") && landed("T2")));
         wait("the hold shows", 60, Box::new(|| state(&m).mode == Mode::WaitingLimit));
         let s = state(&m);
         eprintln!("   hold message: {:?}", s.message);
-        assert!(s.running.is_empty(), "A3 did not start: {:?}", s.running);
+        assert!(s.running.is_empty(), "T3 did not start: {:?}", s.running);
         assert!(s.message.as_deref().unwrap_or("").starts_with("Holding"), "{:?}", s.message);
         m.pause(&p);
         wait("pause ends the hold", 30, Box::new(|| !m.is_running(&p)));
@@ -1887,7 +1885,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let clean = fs::read_to_string(&changelog).unwrap();
         fs::write(&changelog, format!("{clean}- by hand, not committed\n")).unwrap();
         m.start(&p).unwrap();
-        wait("A3 and A4 in flight", 120, Box::new(|| state(&m).running.len() == 2));
+        wait("T3 and T4 in flight", 120, Box::new(|| state(&m).running.len() == 2));
         // A Blocked project still counts as running (it waits on the folder).
         wait("the run ends blocked", 600, Box::new(|| {
             let s = state(&m);
@@ -1897,8 +1895,8 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         eprintln!("   blocked: {:?} {:?}", s.blocked_item, s.message);
         assert_eq!(s.mode, Mode::Blocked);
         let first = s.blocked_item.clone().expect("one item waits as Blocked");
-        let second = if first == "A3" { "A4" } else { "A3" };
-        assert!(!landed("A3") && !landed("A4"));
+        let second = if first == "T3" { "T4" } else { "T3" };
+        assert!(!landed("T3") && !landed("T4"));
         let open_ids = bookkeeping::first_open_item(&runner::main_backlog(&project).unwrap(), &[first.clone()]).map(|i| i.id);
         assert_eq!(open_ids.as_deref(), Some(second), "the second is back in Open");
         // Clearing the folder lets the waiting one land and the second run again.
@@ -1920,24 +1918,24 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
     #[test]
     fn an_idle_place_waits_for_a_backlog_change() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, marks) = demo(tmp.path(), "demo", &["A1"], "true");
+        let (project, marks) = demo(tmp.path(), "demo", &["T1"], "true");
         let p = project.to_string_lossy().to_string();
         let m = manager(tmp.path(), stand_in(&marks, &until(r#"[ -e "$M/go" ]"#)), 2, &p);
         m.start(&p).unwrap();
-        wait_for(|| marks.join("started-A1").exists());
+        wait_for(|| marks.join("started-T1").exists());
         std::thread::sleep(Duration::from_millis(300));
         let picks = m.picks.load(Ordering::SeqCst);
         std::thread::sleep(LOOK_AGAIN * 2);
         assert_eq!(m.picks.load(Ordering::SeqCst), picks, "no looking while nothing changed");
         let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
-        fs::write(project.join("backlog.md"), backlog.replace("## Parked", "- [ ] **A2** `feat` item A2\n\n## Parked")).unwrap();
+        fs::write(project.join("backlog.md"), backlog.replace("## Parked", "- **T2** `feat` item T2\n\n## Parked")).unwrap();
         let asked = std::time::Instant::now();
-        wait_for(|| marks.join("started-A2").exists());
+        wait_for(|| marks.join("started-T2").exists());
         assert!(asked.elapsed() < Duration::from_secs(10), "the new card started on the change");
         fs::write(marks.join("go"), "").unwrap();
         wait_for(|| !m.is_running(&p));
         assert_clean_marks(&marks);
-        for id in ["A1", "A2"] {
+        for id in ["T1", "T2"] {
             assert!(runner::landed(&project, id), "{id} landed");
         }
     }
@@ -1945,7 +1943,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
     #[test]
     fn two_items_run_at_once_and_all_three_land() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, marks) = demo(tmp.path(), "demo", &["A1", "A2", "A3"], "true");
+        let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2", "T3"], "true");
         let p = project.to_string_lossy().to_string();
         // Each agent waits until a second one has started: it can only pass if two are in flight.
         let m = manager(tmp.path(), stand_in(&marks, &until(TWO_STARTED)), 2, &p);
@@ -1957,11 +1955,11 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let log = log_lines(&marks);
         let mut first_two = log[..2].to_vec();
         first_two.sort();
-        assert_eq!(first_two, ["start A1", "start A2"], "two in flight together: {log:?}");
-        let a3 = log.iter().position(|l| l == "start A3").unwrap();
-        assert!(log[..a3].iter().any(|l| l.starts_with("end ")), "the third waits for a free place: {log:?}");
+        assert_eq!(first_two, ["start T1", "start T2"], "two in flight together: {log:?}");
+        let t3 = log.iter().position(|l| l == "start T3").unwrap();
+        assert!(log[..t3].iter().any(|l| l.starts_with("end ")), "the third waits for a free place: {log:?}");
         assert_eq!(log.iter().filter(|l| l.starts_with("start ")).count(), 3, "each item ran once: {log:?}");
-        for id in ["A1", "A2", "A3"] {
+        for id in ["T1", "T2", "T3"] {
             assert!(project.join(format!("{id}.txt")).exists(), "{id} landed");
             assert!(runner::landed(&project, id));
         }
@@ -1974,7 +1972,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let m_dir = tmp.path().join("marks-demo");
         // Verify holds an atomic mkdir lock: two verifies at once would fail one item.
         let verify = format!("mkdir '{0}/tail' || exit 7; git rev-parse HEAD >> '{0}/verified'; sleep 0.2; rmdir '{0}/tail'", m_dir.display());
-        let (project, marks) = demo(tmp.path(), "demo", &["A1", "A2", "A3"], &verify);
+        let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2", "T3"], &verify);
         let p = project.to_string_lossy().to_string();
         // Both agents finish together, so both tails would race without the lock.
         let m = manager(tmp.path(), stand_in(&marks, &until(TWO_STARTED)), 2, &p);
@@ -1999,23 +1997,23 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
     #[test]
     fn max_items_one_keeps_one_at_a_time_in_file_order() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, marks) = demo(tmp.path(), "demo", &["A1", "A2", "A3"], "true");
+        let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2", "T3"], "true");
         let p = project.to_string_lossy().to_string();
         let m = manager(tmp.path(), stand_in(&marks, "true"), 1, &p);
         let s = run_to_end(&m, &p);
         assert_eq!(s.mode, Mode::Stopped);
         assert_eq!(s.message, None);
         assert_clean_marks(&marks);
-        assert_eq!(log_lines(&marks), ["start A1", "end A1", "start A2", "end A2", "start A3", "end A3"]);
+        assert_eq!(log_lines(&marks), ["start T1", "end T1", "start T2", "end T2", "start T3", "end T3"]);
         let changelog = fs::read_to_string(project.join("changelog.md")).unwrap();
         let at = |id: &str| changelog.find(&format!("**{id}**")).unwrap();
-        assert!(at("A3") < at("A2") && at("A2") < at("A1"), "landed in file order, newest first: {changelog}");
+        assert!(at("T3") < at("T2") && at("T2") < at("T1"), "landed in file order, newest first: {changelog}");
     }
 
     #[test]
     fn pause_with_two_in_flight_finishes_both_and_starts_no_third() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, marks) = demo(tmp.path(), "demo", &["A1", "A2", "A3"], "true");
+        let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2", "T3"], "true");
         let p = project.to_string_lossy().to_string();
         let go = format!("[ -e '{}/go' ]", marks.display());
         let m = manager(tmp.path(), stand_in(&marks, &until(&go)), 2, &p);
@@ -2029,9 +2027,9 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         assert_eq!(s.mode, Mode::Stopped);
         assert!(s.running.is_empty());
         assert_clean_marks(&marks);
-        assert!(project.join("A1.txt").exists() && project.join("A2.txt").exists(), "both finished");
-        assert!(!marks.join("started-A3").exists(), "no third started");
-        assert_eq!(bookkeeping::first_open_item(&runner::main_backlog(&project).unwrap(), &[]).unwrap().id, "A3");
+        assert!(project.join("T1.txt").exists() && project.join("T2.txt").exists(), "both finished");
+        assert!(!marks.join("started-T3").exists(), "no third started");
+        assert_eq!(bookkeeping::first_open_item(&runner::main_backlog(&project).unwrap(), &[]).unwrap().id, "T3");
     }
 
     #[test]
@@ -2040,9 +2038,9 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let home = tmp.path().join("home");
         let at = |id: &str| Current { item_id: id.into(), phase: "agent".into(), attempt: 1, ..Default::default() };
         // A crash with two items in flight, and an old-style file (only `current`) in a second project.
-        let (two, _) = demo(tmp.path(), "two", &["A1", "A2", "A3"], "true");
-        let (old, _) = demo(tmp.path(), "old", &["B1"], "true");
-        for (project, ids) in [(&two, vec!["a1", "a2"]), (&old, vec!["b1"])] {
+        let (two, _) = demo(tmp.path(), "two", &["T1", "T2", "T3"], "true");
+        let (old, _) = demo(tmp.path(), "old", &["T11"], "true");
+        for (project, ids) in [(&two, vec!["t1", "t2"]), (&old, vec!["t11"])] {
             let root = runner::worktree_root(project);
             for id in ids {
                 sh(project, &format!("git worktree add -q -b baton/{id} '{}' main", root.join(id).display()));
@@ -2050,16 +2048,16 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
             }
         }
         let p_two = two.to_string_lossy().to_string();
-        let mut crashed = ProjectState { mode: Mode::Running, path: p_two.clone(), attempts: HashMap::from([("A2".into(), 1)]), ..Default::default() };
-        crashed.set_running(vec![at("A1"), at("A2")]);
+        let mut crashed = ProjectState { mode: Mode::Running, path: p_two.clone(), attempts: HashMap::from([("T2".into(), 1)]), ..Default::default() };
+        crashed.set_running(vec![at("T1"), at("T2")]);
         write_json(&state_file(&home, &p_two), &crashed);
         let p_old = old.to_string_lossy().to_string();
         fs::create_dir_all(home.join("projects")).unwrap();
-        fs::write(state_file(&home, &p_old), r#"{"schemaVersion":1,"mode":"running","current":{"itemId":"B1","phase":"agent","detail":"","attempt":1,"startedAt":1}}"#).unwrap();
+        fs::write(state_file(&home, &p_old), r#"{"schemaVersion":1,"mode":"running","current":{"itemId":"T11","phase":"agent","detail":"","attempt":1,"startedAt":1}}"#).unwrap();
 
         let m = Manager::new(home, String::new(), Box::new(|| {}));
         m.recover(&[p_two.clone(), p_old.clone()]);
-        for (project, id) in [(&two, "a1"), (&two, "a2"), (&old, "b1")] {
+        for (project, id) in [(&two, "t1"), (&two, "t2"), (&old, "t11")] {
             assert!(!runner::worktree_root(project).join(id).exists(), "{id}: worktree removed");
             assert_eq!(runner::git_run(project, &["show", &format!("baton/{id}:wip.txt")]).unwrap(), id, "{id}: work kept on its branch");
         }
@@ -2073,15 +2071,15 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
     #[test]
     fn a_retried_item_is_never_in_flight_twice() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, marks) = demo(tmp.path(), "demo", &["A1", "A2"], "true");
+        let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2"], "true");
         let p = project.to_string_lossy().to_string();
-        // A1 crashes once (no verdict) while A2 is still running, with a free place left
-        // (max 3): it must come back once, after its first run ended. A2 waits for that.
+        // T1 crashes once (no verdict) while T2 is still running, with a free place left
+        // (max 3): it must come back once, after its first run ended. T2 waits for that.
         let wait = format!(
-            "if [ \"$id\" = A1 ] && [ ! -e \"$M/failed-A1\" ]; then touch \"$M/failed-A1\"; echo \"fail A1\" >> \"$M/log\"; rmdir \"$M/in-$id\"; exit 1; fi\n\
-             if [ \"$id\" = A1 ]; then touch \"$M/retried-A1\"; fi\n\
-             if [ \"$id\" = A2 ]; then {}; fi",
-            until(r#"[ -e "$M/retried-A1" ]"#)
+            "if [ \"$id\" = T1 ] && [ ! -e \"$M/failed-T1\" ]; then touch \"$M/failed-T1\"; echo \"fail T1\" >> \"$M/log\"; rmdir \"$M/in-$id\"; exit 1; fi\n\
+             if [ \"$id\" = T1 ]; then touch \"$M/retried-T1\"; fi\n\
+             if [ \"$id\" = T2 ]; then {}; fi",
+            until(r#"[ -e "$M/retried-T1" ]"#)
         );
         let m = manager(tmp.path(), stand_in(&marks, &wait), 3, &p);
         let s = run_to_end(&m, &p);
@@ -2090,11 +2088,11 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         assert!(s.attempts.is_empty(), "{:?}", s.attempts);
         assert_clean_marks(&marks);
         let log = log_lines(&marks);
-        let starts: Vec<usize> = log.iter().enumerate().filter(|(_, l)| *l == "start A1").map(|(i, _)| i).collect();
-        let fail = log.iter().position(|l| l == "fail A1").unwrap();
+        let starts: Vec<usize> = log.iter().enumerate().filter(|(_, l)| *l == "start T1").map(|(i, _)| i).collect();
+        let fail = log.iter().position(|l| l == "fail T1").unwrap();
         assert_eq!(starts.len(), 2, "{log:?}");
         assert!(starts[0] < fail && fail < starts[1], "the retry starts after the first run ended: {log:?}");
-        assert_eq!(log.iter().filter(|l| *l == "start A2").count(), 1, "{log:?}");
-        assert!(project.join("A1.txt").exists() && project.join("A2.txt").exists());
+        assert_eq!(log.iter().filter(|l| *l == "start T2").count(), 1, "{log:?}");
+        assert!(project.join("T1.txt").exists() && project.join("T2.txt").exists());
     }
 }
