@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Monitor, Moon, RefreshCw, Settings, Sun } from "lucide-react";
 import { useTheme, type Mode as ThemeMode } from "@amit-kap/glaze/theme";
 import { Button } from "@amit-kap/glaze/components/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@amit-kap/glaze/components/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@amit-kap/glaze/components/dropdown-menu";
 import { Progress } from "@amit-kap/glaze/components/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
@@ -111,6 +112,7 @@ const THEMES: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
 export function StatusBar({ usage, config, status, ratings = {}, pending = null, onRate, onSettings }: Props) {
   const { mode, setMode } = useTheme();
   const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<string | null>(null);
   const refresh = async () => {
     setBusy(true);
     try {
@@ -141,7 +143,13 @@ export function StatusBar({ usage, config, status, ratings = {}, pending = null,
       )}
       <div className="ml-auto flex min-w-0 items-center gap-1">
         {onRate && <RatePrompt ratings={ratings} pending={pending} onRate={onRate} />}
-        {status && <StatusLabel status={status} className="mr-2" />}
+        {status?.report ? (
+          <Button variant="ghost" size="sm" className="mr-2 h-6 min-w-0 px-1.5" onClick={() => setReport(status.report ?? null)}>
+            <StatusLabel status={status} />
+          </Button>
+        ) : (
+          status && <StatusLabel status={status} className="mr-2" />
+        )}
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Theme" className="text-muted-foreground" />} />}>
@@ -168,6 +176,14 @@ export function StatusBar({ usage, config, status, ratings = {}, pending = null,
         </Tooltip>
         <span className="pl-1 text-muted-foreground tabular-nums @max-3xl:hidden">build {__BUILD__}</span>
       </div>
+      <Dialog open={report !== null} onOpenChange={(open) => !open && setReport(null)}>
+        <DialogContent className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)] sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Run report</DialogTitle>
+          </DialogHeader>
+          <pre className="min-h-0 overflow-y-auto font-mono text-xs whitespace-pre-wrap">{report}</pre>
+        </DialogContent>
+      </Dialog>
     </footer>
   );
 }

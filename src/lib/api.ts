@@ -93,12 +93,12 @@ export interface ProjectState {
   current: Current | null;
   /** Every item being worked on now, oldest first. */
   running: Current[];
-  /** How many items this project may work on at once (1 to 3). */
-  maxItems: number;
   blockedItem: string | null;
   message: string | null;
   resumeOffer: boolean;
   waitUntil: number | null;
+  /** The last run's report, in plain text: landed, questions, Inbox, not pushed. */
+  report?: string | null;
 }
 
 export interface Window {
@@ -134,7 +134,6 @@ export const runnerPause = (dir: string) => invoke<void>("runner_pause", { dir }
 export const runnerStop = (dir: string) => invoke<void>("runner_stop", { dir });
 export const runnerAnswer = (dir: string, id: string, answer: string) => invoke<Landed>("runner_answer", { dir, id, answer });
 export const runnerSetConfig = (config: Config) => invoke<void>("runner_set_config", { config });
-export const runnerSetMaxItems = (dir: string, maxItems: number) => invoke<void>("runner_set_max_items", { dir, maxItems });
 export const runnerRefreshUsage = () => invoke<void>("runner_refresh_usage");
 export const openPath = (path: string) => invoke<void>("open_path", { path });
 /** Shows a file or folder selected in Finder. */

@@ -161,7 +161,7 @@ const DETAILS = [
 
 const states: Record<string, ProjectState> = {};
 const stateOf = (path: string): ProjectState =>
-  (states[path] ??= { path, mode: "stopped", current: null, running: [], maxItems: 1, blockedItem: null, message: null, resumeOffer: false, waitUntil: null });
+  (states[path] ??= { path, mode: "stopped", current: null, running: [], blockedItem: null, message: null, resumeOffer: false, waitUntil: null });
 
 const setRunning = (s: ProjectState, items: Current[]) => {
   s.running = items;
@@ -211,14 +211,15 @@ function tick(path: string) {
     kept.push({ ...c, phase: PHASES[i + 1], detail: PHASES[i + 1] === "agent" ? DETAILS[0] : "" });
   }
   if (s.mode === "running") {
-    for (const id of nextItems(path, s.maxItems - kept.length, kept.map((c) => c.itemId))) {
+    for (const id of nextItems(path, 1 - kept.length, kept.map((c) => c.itemId))) {
       kept.push({ itemId: id, phase: "start", detail: "", attempt: 1, startedAt: now() });
     }
   }
   setRunning(s, kept);
   if (!kept.length) {
     s.mode = "stopped";
-    s.message = s.mode === "stopped" ? null : s.message;
+    s.message = "Run ended: 2 landed, 1 with a question, Inbox 1";
+    s.report = "Run report for duet\nLanded:\n  T25 Sort the board by date\n  T26 Fix the stuck card\nQuestions for Amit:\n  T28: Which blue?\nInbox: 1\nOpen items left: 3\nNot pushed: nothing\nWhat should I do differently next time?";
     clearInterval(timers[path]);
     delete timers[path];
   }
@@ -229,6 +230,7 @@ function start(path: string) {
   const s = stateOf(path);
   s.mode = "running";
   s.message = null;
+  s.report = null;
   s.resumeOffer = false;
   if (!timers[path]) timers[path] = setInterval(() => tick(path), 2500);
   tick(path);
@@ -238,10 +240,8 @@ function start(path: string) {
 function seed() {
   const duet = stateOf(`${ROOT}/duet`);
   duet.mode = "running";
-  duet.maxItems = 2;
   setRunning(duet, [
     { itemId: "T25", phase: "agent", detail: DETAILS[2], attempt: 2, startedAt: now() - 60 * 14 },
-    { itemId: "T26", phase: "verify", detail: "", attempt: 1, startedAt: now() - 60 * 3 },
   ]);
   timers[duet.path] = setInterval(() => tick(duet.path), 4000);
   const monocle = stateOf(`${ROOT}/monocle`);
@@ -464,10 +464,6 @@ const commands: Record<string, (a: Args) => unknown> = {
   },
   runner_set_config: ({ config: c }) => {
     config = c;
-    changed();
-  },
-  runner_set_max_items: ({ dir, maxItems }) => {
-    stateOf(dir).maxItems = Math.min(3, Math.max(1, maxItems));
     changed();
   },
   runner_refresh_usage: async () => {

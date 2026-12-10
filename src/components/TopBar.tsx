@@ -1,9 +1,8 @@
 import { GitBranch } from "lucide-react";
 import { SegmentedControl } from "@amit-kap/glaze/components/segmented-control";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@amit-kap/glaze/components/tooltip";
-import { runnerSetMaxItems, type Project, type ProjectState } from "../lib/api";
+import type { Project, ProjectState } from "../lib/api";
 import { EFFORTS, MODELS, type Effort, type Model } from "../lib/backlog";
-import { errorToast } from "../lib/notify";
 import { TitledSelect, capital } from "./ModelSelects";
 import { RunControls } from "./RunControls";
 
@@ -25,8 +24,6 @@ interface Props {
   view: "board" | "stats" | null;
   onView: (view: "board" | "stats") => void;
 }
-
-const ITEMS = ["1", "2", "3"] as const;
 
 /**
  * The bar over the board. Left: which project, its version and branch, then the Board | Stats switch.
@@ -80,13 +77,6 @@ export function TopBar({ project, branch, build, state, setting, onSetting, acti
           <div role="group" aria-label="How this project runs" className="flex items-center gap-1">
             <TitledSelect title="Default model" value={setting.model} options={MODELS} format={capital} onChange={(m) => onSetting(m as Model, setting.effort)} />
             <TitledSelect title="Default effort" value={setting.effort} options={EFFORTS} format={capital} onChange={(e) => onSetting(setting.model, e as Effort)} />
-            <TitledSelect
-              title="Items at once"
-              value={String(state?.maxItems ?? 1)}
-              options={ITEMS}
-              format={(n) => `${n} at once`}
-              onChange={(v) => runnerSetMaxItems(project.path, Number(v)).catch((e) => errorToast("Could not save items at once", e))}
-            />
           </div>
           <RunControls dir={project.path} state={state} />
         </div>

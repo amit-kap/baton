@@ -75,6 +75,10 @@ Each status hue passes 4.5:1 as text on the page, a card, a tinted surface and i
 
 Text set straight on a tinted column (group headings, the empty line) uses `text-foreground/70`: `muted-foreground` there falls just under 4.5:1 in light mode. On cards and the page, `muted-foreground` is fine.
 
+## Run report
+
+When a run ends, the status bar's "Run ended: …" message is a ghost button that opens a Glaze Dialog with the run's plain-text report in a monospace block (no helper text), and the report stays in the project's state until the next run starts.
+
 ## Themes
 
 Light and dark follow the system. The status bar has one icon button that shows the current mode and opens a menu of the three; Settings has the same choice as a labelled control. The frontmatter holds light values; dark values:

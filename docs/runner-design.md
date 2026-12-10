@@ -11,7 +11,7 @@ Source keys (all under https://code.claude.com/docs/en/ unless a full URL is giv
 - [S2] https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan
 
 ## 0. Shape
-One loop per project, several projects in parallel. Each item gets its own branch and worktree. A project works one item at a time by default, up to three if set (section 2).
+One loop per project, several projects in parallel. Each item gets its own worktree, on the branch `item/<ID>`. A project works one item at a time (develop process, section 6; the old "up to three" is gone). **The develop process (`../AGENTS.md`, sections 4 to 6 and 8) is the spec; where this note disagrees, the process wins.**
 The agent only edits files. The runner (Rust side of Tauri) owns the rest: worktrees, installs, commits, verify, merge, bookkeeping, limits, recovery.
 
 The rule that makes "no review gate" safe: **the agent's "done" is only a claim. The runner's own verify exit code on the exact commit that lands is the truth.**
@@ -93,20 +93,20 @@ Baton creates worktrees itself with plain git. It does not use `claude --worktre
 Layout and naming:
 
 ```
-~/Personal/Projects/.baton/worktrees/<project>/<id>/     item worktree, branch baton/<id>
+~/Personal/Projects/.baton/worktrees/<project>/<id>/     item worktree, branch item/<ID> (folder lower-cased)
 ~/Personal/Projects/.baton/worktrees/<project>/_ops/     detached, for backlog-only commits
 ```
 
-1. `<id>` and branch names are lower-cased. On a case-insensitive disk `baton/D-12` and `baton/d-12` are the same ref file.
-2. No plain branch named `baton` may exist (a ref cannot be both a file and a folder).
+1. The worktree folder is the lower-cased ID; the branch is `item/T9`, as written in `backlog.md`.
+2. No plain branch named `item` may exist (a ref cannot be both a file and a folder).
 3. Keeping worktrees under `Projects/` keeps parent-folder instruction files in reach, as in a normal session (parent-folder loading is **UNVERIFIED** here; check before relying on it).
 
 Lifecycle:
 
-1. Create: `git -C <project> worktree add -b baton/<id> <path> main`.
-2. Reuse: if `baton/<id>` already exists (answered Needs input, or interrupted run), `git worktree add <path> baton/<id>` and continue from there.
-3. Needs input: commit WIP on the branch, remove the worktree folder, keep the branch. Disk stays small while Amit thinks.
-4. Done: `git worktree remove --force <path>`, `git branch -D baton/<id>`, `git worktree prune`.
+1. Create: `git -C <project> worktree add -b item/<ID> <path> main`.
+2. Reuse: if `item/<ID>` exists locally or on `origin` (a question was asked, or the run was interrupted), the worktree starts from it (the remote one is fetched first) and `main` is merged in.
+3. Needs Amit, or cannot pass: commit WIP on the branch, **push the branch**, remove the worktree folder, then write the question (section 3). Disk stays small while Amit thinks.
+4. Done: `git worktree remove --force <path>`, `git branch -D item/<ID>`, `git worktree prune`, and the branch on `origin` is deleted.
 5. Launch sweep: remove any worktree with no matching entry in the state file (after committing WIP if it has changes).
 
 Dependencies (the runner installs, before the agent starts, so no tokens are spent on it):
@@ -120,11 +120,11 @@ Dependencies (the runner installs, before the agent starts, so no tokens are spe
 Two projects at once: separate repos, worktrees and child processes. They share only the Claude account limit (section 4) and CPU. Default cap: 2 running projects on Pro, editable.
 Within one project the loop works one item at a time by default.
 
-**Several items at once (2026-12-05).** A project keeps up to `maxItems` (1–3) items in flight. Each new one is the first Open item on `main` that is not already in flight, and only the project loop's thread claims items.
+**One item at a time (T9).** The loop takes the first item in Open items, in file order, whose last `Question:` has no `Answer:`; until T1 has landed (gone from `backlog.md`, in `changelog.md`) only T1 is taken. `maxItems` is still stored but ignored. Projects run in parallel.
 
-Agents run side by side in their own worktrees. From "commit" to push, an item holds the project's land lock, so tails run one at a time: each rebases onto, and is verified on top of, the one before. The short repo lock still covers publish, backlog commits, fetch/push and worktree add/remove (always land first, then repo).
+Before any work on a project, and again before each item: fetch, push the commits on `main` that GitHub lacks, and refuse a folder with uncommitted files (state `Stopped`, message `uncommitted files: a, b`; nothing is touched). The runner never commits a folder's own `backlog.md` any more.
 
-A project holds one parallel-projects slot while anything is in flight. Pause, a usage hold, Blocked or an error start nothing new and let in-flight items finish; Stop now interrupts them all. Only one item can wait as Blocked; a second is re-queued without its bookkeeping commit.
+The land lock and the short repo lock (publish, backlog commits, fetch/push, worktree add/remove) stay. A project holds one parallel-projects slot while an item runs. Pause, a usage hold, Blocked or an error start nothing new; Stop now interrupts the item.
 
 Never touching his folder: every Baton git command with a working tree runs in a Baton worktree. The single exception is the fast-forward in section 3.
 
@@ -145,15 +145,14 @@ Safety-net guard (cheap, replaces the human gate): if the diff changes `package.
 ### Sequence after the agent says done
 All steps run in the item worktree, under the repo lock from step 6 on.
 
-1. `git add -A && git commit` (runner commits the agent's work).
-2. Squash to one commit: `git reset --soft $(git merge-base main HEAD) && git commit`.
-3. `git rebase main`. On conflict: abort, give the agent one fresh run to resolve on top of new `main`, then Needs input.
-4. Bookkeeping, by the runner, as a second commit (changed 2026-12-03, so the changelog line can name the work commit): remove the item from `backlog.md`, add the `changelog.md` line (`- **ID** \`type\` Title. <hash>`), set `updated` and `open` in the `concept.md` header (the build number is never written to a file) (backlog-only commits do the same). If `main` moves before publishing, the bookkeeping commit is dropped and redone on the next round.
-5. Reinstall if the lockfile changed. Run verify. Fail → Needs input with the tail of `verify.log`.
-6. Take the repo lock. If `main` moved since step 3, release and go back to step 3 (max 3 rounds).
-7. Publish commit `C` (below), release the lock, clean up.
+1. `git add -A && git commit` (runner commits the agent's work, a plain commit: the project's own hook skips branches other than `main`).
+2. Squash the work to one commit, then `git rebase main`. On conflict: abort, Needs Amit.
+3. Fold the bookkeeping into that same commit: `git reset --soft main`, remove the item from `backlog.md`, add `- **ID** \`type\` Title: <one sentence from the agent's summary>.` at the top of `## Unreleased` in `changelog.md`, commit as exactly `<ID> <type>: <Title>` (e.g. `T9 bug: Title`). **The check runs as this commit's pre-commit hook** (`core.hooksPath` to a generated `.git/baton-hooks`, running `Develop/check.mjs --staged`; no commit uses `--no-verify`). Nothing is written to the `concept.md` header (a milestone close still sets `version`; T10 owns that). The guard runs on the staged diff first.
+4. Reinstall if the lockfile changed. Run verify. The check or verify failing is a fix round: the work is put back (`reset --hard` to the work commit), the agent runs again with the failure text in its prompt, up to three rounds per item per run. After the third: Needs Amit with the tail of `verify.log`.
+5. Take the repo lock. If `main` moved since step 2, release and go back to step 2 (max 3 rounds).
+6. Publish commit `C` (below), push `main`, delete `item/<ID>` locally and on `origin`, clean up.
 
-Commit message: `<ID>: <summary>` plus trailers `Baton-Item: <ID>` and `Baton-Run: <runId>`. The trailer makes recovery idempotent.
+The commit has no trailers. Recovery asks whether `main` has a subject that starts with the ID.
 
 ### Publishing to `main` and his checkout
 `main` is checked out in his own folder, so Baton cannot check it out elsewhere. Two cases:
@@ -167,7 +166,7 @@ Never use `update-ref` while he is on `main`: his folder would then show the mer
 This fast-forward is the only write Baton ever makes in his folder. It is the same thing a `git pull` would do.
 
 ### Backlog writes use the same path
-Moves that must survive and be visible to his other agents are small commits made in the `_ops` worktree and published the same way: item → Needs input (with the question), answer → back to Open (answer attached), new Inbox line from the UI.
+Every backlog-only change is one commit through `runner::backlog_action` (the `_ops` worktree, the check as its hook, published the same way, pushed): the question on a failed item is `Backlog: question on <ID>`; the UI's actions (`Backlog: add`, `open`, `answer`...) use it too. A failed or asking item does not leave Open items: it stays where it is and gets a `Question:` line.
 "In progress" is not committed. It is shown from Baton's state (a live run exists).
 
 ### Lock
@@ -179,7 +178,7 @@ Decided by Amit 2026-12-03: **Baton pushes automatically.** Automation is the po
 1. Order per card: verify passes on the rebased squash commit → merge into local `main` → `git push origin main`.
 2. Before pushing, `git fetch origin`. If `origin/main` moved, rebase the squash commit onto it, re-run verify, then push. If the rebase or verify fails, the card goes to Needs input and nothing is pushed.
 3. Push runs as Amit with his own SSH setup (keys in ssh-agent / macOS Keychain). It must never wait on a prompt: run with `GIT_SSH_COMMAND="ssh -o BatchMode=yes"`. If auth fails, the project shows "Push failed" with the error and pauses; merged commits stay local until the next successful push.
-4. No pull requests: the change goes straight to `main` (also decided 2026-12-03). The changelog line has no PR slot: `- **ID** \`type\` sentence. · DECISIONS n`, and the commit subject starts with the ID.
+4. No pull requests: the change goes straight to `main` (also decided 2026-12-03). The changelog line is `- **ID** \`type\` Title: one sentence.` with no hash, and the commit subject is `ID type: Title`.
 5. Offline: merges continue locally; pushes retry on the next card and on reconnect.
 
 ### Working by hand next to Baton
@@ -253,7 +252,7 @@ Recovery on launch, per project, from the state file:
 
 1. Kill any leftover child recorded in state (pid + start time must match).
 2. Phase `agent`, `committing` or `verifying`: commit WIP, mark the run interrupted, card to top of Open.
-3. Phase `merging`: if `main` has a commit with `Baton-Item: <ID>`, finish cleanup and mark Done. Otherwise redo from the rebase step.
+3. Phase `merging`: if `main` has a commit whose subject starts with the ID, finish cleanup and mark Done. Otherwise redo from the rebase step.
 4. Projects that were running come back **paused**, with a banner "Resume?". Baton never starts spending usage on launch without a click.
 
 Log per run, opened from the card:
@@ -264,6 +263,9 @@ Log per run, opened from the card:
 ```
 
 The card shows a timeline built from `events.ndjson` (tool calls, denials, final message) and a button to open the folder. Keep the last 20 runs per project.
+
+### The run report
+When a project's run ends (nothing left to build, a failure, pause or Stop), the manager writes a plain-text report: items landed, items with a question (all `Question:` lines without an answer), the Inbox count, open items left, anything not pushed (commits on `main`, `item/*` branches), why it stopped, and the closing question "What should I do differently next time?". It is stored as a `run_report` event in `runs.jsonl`, in the project state (`report`), and its first line summary is the state message.
 
 ### Main risk
 A resumed item starts a fresh run on a half-finished branch and may redo or misread earlier work. Mitigation: whenever the branch already holds work (a failed attempt, a usage limit or Stop), the prompt says so and lists it with `git diff --stat main...HEAD`. A limit or Stop does not count as an attempt, so this does not depend on the attempt number.
@@ -309,13 +311,13 @@ Location: `~/Library/Application Support/Baton/`. Format: JSON with `schemaVersi
 
 Every log line has `v` (schema version), `project` and `at` (Unix seconds); writes append under a lock and a bad line is skipped on read. Settings > Runner > Rebuild history fills both logs in from the run folders and each project's `backlog.md` history.
 
-Not stored: card text, order, questions, answers, done history (they live in `backlog.md` and `changelog.md` on `main`). Existing `baton/*` branches and worktrees are read from git on launch.
+Not stored: card text, order, questions, answers, done history (they live in `backlog.md` and `changelog.md` on `main`). Existing `item/*` branches and worktrees are read from git on launch.
 
 ## 8. Runner build order
 1. Spike (half a day, decides sections 1 and 4): one real `claude -p` run with the flags above. Confirm `structured_output` with `stream-json`, see whether `rate_limit_event` appears, try `claude -p "/usage"`.
 2. Run one item by hand-picked ID: worktree, install, agent, events to `events.ndjson`, verdict parsing. No merge yet.
 3. Runner verify + squash + rebase + publish, with the repo lock and both publish cases. Test with a dirty folder on `main`.
-4. Bookkeeping edits (backlog, changelog, concept header) inside the squash commit; safety-net guard.
+4. Bookkeeping edits (backlog, changelog) inside the squash commit; safety-net guard.
 5. Project loop: Start, Pause, top-of-Open selection, Needs input commits, answer flow.
 6. State file, launch recovery, timeouts, stall watchdog, `caffeinate`.
 7. Usage: stream parsing, global hold/resume policy, the two bars with "as of"; then the optional status line tap.

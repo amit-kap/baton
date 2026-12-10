@@ -339,9 +339,6 @@ pub enum PublishError {
 /// Move `main` from `old` to `commit` without touching the user's work:
 /// a fast-forward in their folder when it is on `main`, else a compare-and-swap.
 fn publish(project: &Path, old: &str, commit: &str) -> Result<(), PublishError> {
-    // Board edits made during the run would block the fast-forward: commit
-    // them first. `main` then moves, and the landing is redone on top.
-    commit_backlog_unlocked(project).map_err(PublishError::Other)?;
     let main = git(project, &["rev-parse", "refs/heads/main"]).map_err(PublishError::Other)?;
     if main != old {
         return Err(PublishError::Moved);
@@ -388,6 +385,52 @@ pub fn push(project: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     with_repo_lock(project, || git(project, &["push", "--quiet", "origin", "main"]).map(|_| true))
+}
+
+/// Before any work on a project (develop process, section 5): fetch, push the
+/// commits on `main` that GitHub lacks, and refuse when the folder has
+/// uncommitted files. The error is the message to show: `uncommitted files: a, b`.
+pub fn prepare(project: &Path) -> Result<(), String> {
+    let dirty = git(project, &["status", "--porcelain"])?;
+    if !dirty.is_empty() {
+        let mut names: Vec<String> = dirty.lines().map(|l| l.get(3..).unwrap_or(l).trim().trim_matches('"').to_string()).collect();
+        names.sort();
+        let more = names.len().saturating_sub(8);
+        names.truncate(8);
+        let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
+        return Err(format!("uncommitted files: {}{tail}", names.join(", ")));
+    }
+    if !has_origin(project) {
+        return Ok(());
+    }
+    sync_from_origin(project)?;
+    let ahead = git(project, &["rev-list", "--count", "refs/remotes/origin/main..refs/heads/main"]).unwrap_or_default();
+    if !ahead.is_empty() && ahead != "0" {
+        push(project).map_err(|e| format!("main is not pushed: {e}"))?;
+    }
+    Ok(())
+}
+
+/// What GitHub does not have, for the run report: commits on `main`, and
+/// `item/*` branches that are not on origin (or are behind the local one).
+pub fn not_pushed(project: &Path) -> Vec<String> {
+    if !has_origin(project) {
+        return vec!["no remote named origin".into()];
+    }
+    let _ = with_repo_lock(project, || git(project, &["fetch", "--quiet", "--prune", "origin"]).map(|_| ()));
+    let mut out = Vec::new();
+    let ahead = git(project, &["rev-list", "--count", "refs/remotes/origin/main..refs/heads/main"]).unwrap_or_default();
+    if !ahead.is_empty() && ahead != "0" {
+        out.push(format!("{ahead} commit{} on main", if ahead == "1" { "" } else { "s" }));
+    }
+    let branches = git(project, &["for-each-ref", "--format=%(refname:short)", "refs/heads/item/"]).unwrap_or_default();
+    for b in branches.lines().filter(|b| !b.is_empty()) {
+        let remote = format!("refs/remotes/origin/{b}");
+        if !git_ok(project, &["merge-base", "--is-ancestor", &format!("refs/heads/{b}"), &remote]) {
+            out.push(format!("branch {b}"));
+        }
+    }
+    out
 }
 
 // ---------- the agent ----------
@@ -720,7 +763,7 @@ fn paths(s: &Settings, project: &Path, id: &str, run_id: &str) -> Paths {
     let lid = id.to_lowercase();
     Paths {
         worktree: worktree_root(project).join(&lid),
-        branch: format!("baton/{lid}"),
+        branch: format!("item/{id}"),
         run_dir: s.home.join("runs").join(project_name(project)).join(&lid).join(run_id),
     }
 }
@@ -728,7 +771,7 @@ fn paths(s: &Settings, project: &Path, id: &str, run_id: &str) -> Paths {
 /// An item's worktree and branch, outside a run (no run folder).
 fn item_paths(project: &Path, id: &str) -> Paths {
     let lid = id.to_lowercase();
-    Paths { worktree: worktree_root(project).join(&lid), branch: format!("baton/{lid}"), run_dir: PathBuf::new() }
+    Paths { worktree: worktree_root(project).join(&lid), branch: format!("item/{id}"), run_dir: PathBuf::new() }
 }
 
 fn branch_exists(project: &Path, branch: &str) -> bool {
@@ -751,8 +794,22 @@ fn add_worktree(project: &Path, p: &Paths) -> Result<(), String> {
     let _ = git(project, &["worktree", "prune"]);
     fs::create_dir_all(p.worktree.parent().unwrap()).map_err(|e| e.to_string())?;
     let wt = p.worktree.to_string_lossy().to_string();
+    // A branch Amit may have pushed from elsewhere, or that an earlier run pushed.
+    let remote_ref = format!("refs/remotes/origin/{}", p.branch);
+    if has_origin(project) {
+        let _ = git(project, &["fetch", "--quiet", "origin", &p.branch]);
+    }
+    let remote = git_ok(project, &["rev-parse", "--verify", "--quiet", &remote_ref]);
+    if !branch_exists(project, &p.branch) && remote {
+        git(project, &["worktree", "add", "--quiet", "-b", &p.branch, &wt, &remote_ref])?;
+    }
     if branch_exists(project, &p.branch) {
-        git(project, &["worktree", "add", "--quiet", &wt, &p.branch])?;
+        if !p.worktree.join(".git").exists() {
+            git(project, &["worktree", "add", "--quiet", &wt, &p.branch])?;
+        }
+        if remote && git_ok(project, &["merge-base", "--is-ancestor", &p.branch, &remote_ref]) {
+            let _ = git(&p.worktree, &["merge", "--quiet", "--ff-only", &remote_ref]);
+        }
         // A parked branch was cut from an older main: bring in what landed since
         // (fixes to install or Verify included). On a conflict keep the old base;
         // the rebase before publishing reports it.
@@ -797,7 +854,7 @@ fn commit_all(wt: &Path, message: &str) -> Result<bool, String> {
     if git_ok(wt, &["diff", "--cached", "--quiet"]) {
         return Ok(false);
     }
-    git(wt, &["-c", "user.name=Baton", "-c", "user.email=baton@localhost", "commit", "--quiet", "--no-verify", "-m", message])?;
+    git(wt, &["-c", "user.name=Baton", "-c", "user.email=baton@localhost", "commit", "--quiet", "-m", message])?;
     Ok(true)
 }
 
@@ -808,13 +865,28 @@ fn commit_identity(project: &Path) -> Vec<String> {
     vec!["-c".into(), format!("user.name={name}"), "-c".into(), format!("user.email={email}")]
 }
 
-/// Park the item: WIP on its branch, worktree gone, a `Question:` line on the item (it stays in Open items). T9
+/// Push the item's branch to `origin`, if the branch exists and there is an origin.
+fn push_branch(project: &Path, branch: &str) -> Result<(), String> {
+    if !has_origin(project) || !branch_exists(project, branch) {
+        return Ok(());
+    }
+    with_repo_lock(project, || git(project, &["push", "--quiet", "origin", branch]).map(|_| ()))
+}
+
+/// Park the item (develop process, section 6): the half-done work on its branch
+/// `item/<ID>`, pushed; back on `main`, a `Question:` on the item, committed as
+/// `Backlog: question on <ID>` and pushed. The item stays in Open items.
 fn to_needs_input(project: &Path, p: &Paths, id: &str, question: &str) -> Result<Outcome, String> {
     park(project, p, id);
     let q = question.replace('\n', " ");
     let q = if q.trim().is_empty() { "The run stopped without a question; see the run log.".to_string() } else { q };
-    backlog_commit(project, &format!("{id}: needs input (Baton)"), |src| {
-        bookkeeping::add_note(src, id, &format!("Question: {q}"))
+    let branch_note = match push_branch(project, &p.branch) {
+        Ok(()) => String::new(),
+        Err(e) => format!(" (The branch {} was not pushed: {})", p.branch, e.lines().last().unwrap_or("")),
+    };
+    let note = format!("Question: {q}{branch_note}");
+    backlog_action(project, |backlog, _| {
+        Ok(FileEdit { backlog: bookkeeping::add_note(backlog, id, &note)?, changelog: None, message: format!("Backlog: question on {id}") })
     })?;
     Ok(Outcome::NeedsInput { question: q })
 }
@@ -831,15 +903,6 @@ fn ops_worktree(project: &Path) -> Result<PathBuf, String> {
         git(project, &["worktree", "add", "--quiet", "--detach", &ops.to_string_lossy(), "main"])?;
     }
     Ok(ops)
-}
-
-/// The concept with any stored build number removed from `version:` (develop.md:
-/// the build number is never stored in a file). A bare version is left as it is.
-fn clean_build(concept: &str) -> String {
-    match bookkeeping::header_field(concept, "version") {
-        Some(v) if v.contains("build") => bookkeeping::set_header_field(concept, "version", &bookkeeping::without_build(&v)),
-        _ => concept.to_string(),
-    }
 }
 
 /// Set `MAJOR.MINOR.0` in the manifests a project has (npm and Cargo, at the root and in `src-tauri/`).
@@ -879,53 +942,6 @@ fn tag_release(project: &Path, version: &str, commit: &str) {
         let r = format!("refs/tags/{tag}");
         let _ = with_repo_lock(project, || git(project, &["push", "--quiet", "--force", "origin", &r]));
     }
-}
-
-/// Commit an edit to backlog.md straight onto `main` (via `_ops`) and push.
-pub fn backlog_commit(project: &Path, message: &str, edit: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
-    let _ = sync_from_origin(project);
-    // `_ops` is one shared worktree: one backlog commit at a time, from read to publish.
-    let committed = with_repo_lock(project, || commit_in_ops(project, message, &edit))?;
-    if committed {
-        let _ = push(project);
-    }
-    Ok(())
-}
-
-/// The edit as one commit on `main`; false when it changed nothing. Caller holds the repo lock.
-fn commit_in_ops(project: &Path, message: &str, edit: &impl Fn(&str) -> Result<String, String>) -> Result<bool, String> {
-    let ops = ops_worktree(project)?;
-    for _ in 0..3 {
-        let old = git(project, &["rev-parse", "refs/heads/main"])?;
-        git(&ops, &["checkout", "--quiet", "--detach", &old])?;
-        git(&ops, &["reset", "--quiet", "--hard", &old])?;
-        let path = ops.join("backlog.md");
-        let src = fs::read_to_string(&path).map_err(|e| format!("backlog.md: {e}"))?;
-        let next = edit(&src)?;
-        if next == src {
-            return Ok(false);
-        }
-        fs::write(&path, &next).map_err(|e| e.to_string())?;
-        let concept = ops.join("concept.md");
-        if let Ok(c) = fs::read_to_string(&concept) {
-            let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&next).to_string());
-            let c = bookkeeping::set_header_field(&c, "updated", &today());
-            let c = clean_build(&c);
-            let _ = fs::write(&concept, c);
-        }
-        let mut args: Vec<String> = commit_identity(project);
-        args.extend(["commit".into(), "--quiet".into(), "--no-verify".into(), "-am".into(), message.into()]);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        git(&ops, &args)?;
-        let commit = git(&ops, &["rev-parse", "HEAD"])?;
-        match publish(project, &old, &commit) {
-            Ok(()) => return Ok(true),
-            Err(PublishError::Moved) => continue,
-            Err(PublishError::Blocked(m)) => return Err(format!("your folder blocks the backlog update: {m}")),
-            Err(PublishError::Other(m)) => return Err(m),
-        }
-    }
-    Err("main kept moving; backlog not updated".into())
 }
 
 /// What one board action changes: the new text of `backlog.md`, of
@@ -1211,82 +1227,162 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         }
     }
 
-    let prompt = prompt_for(&item, &verify, r.attempt, &earlier_work(&p.worktree));
-    let _ = fs::write(p.run_dir.join("prompt.md"), &prompt);
-    say(r, rec, "agent", "");
-    let result = run_agent(s, &p.worktree, &prompt, &p.run_dir.join("events.ndjson"), r.stop, r.usage, &mut *r.progress);
-    let result = match result {
-        Ok(res) => res,
-        Err(why) => {
-            park(project, &p, id);
-            let reason = if why == "stopped" { "stopped" } else { "crash" };
-            return Ok((Outcome::Interrupted { reason: why, limited: false, resets_at: None }, reason));
-        }
+    let base_prompt = prompt_for(&item, &verify, r.attempt, &earlier_work(&p.worktree));
+    let _ = fs::write(p.run_dir.join("prompt.md"), &base_prompt);
+    let summary_of = |v: &Verdict| {
+        let s = v.summary.trim().replace('\n', " ");
+        if s.is_empty() { item.text.clone() } else { s }
     };
-    let st = &result.stats;
-    let record = &mut rec.rec;
-    record.agent_model = st.model.clone();
-    record.cost_usd = st.cost_usd;
-    record.turns = st.turns;
-    record.input_tokens = st.input_tokens;
-    record.output_tokens = st.output_tokens;
-    record.cache_read_tokens = st.cache_read_tokens;
-    record.cache_creation_tokens = st.cache_creation_tokens;
-    record.tool_calls = st.tool_calls;
-    record.denied = st.denied;
-    if let Some((files, ins, del)) = work_size(&p.worktree) {
-        (record.files_changed, record.insertions, record.deletions) = (Some(files), Some(ins), Some(del));
-    }
-    let _ = fs::write(p.run_dir.join("verdict.json"), serde_json::to_string_pretty(&result.verdict).unwrap_or_default());
-    if result.limited {
-        park(project, &p, id);
-        return Ok((Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: result.resets_at }, "usage_limit"));
-    }
-    let verdict = match (result.verdict, result.problem) {
-        (Some(v), _) => v,
-        (None, problem) => {
-            let why = problem.unwrap_or_else(|| "run ended without a verdict".into());
-            if r.attempt < 2 {
-                park(project, &p, id);
-                return Ok((Outcome::Interrupted { reason: why, limited: false, resets_at: None }, "no_verdict"));
-            }
-            return rec.needs_input(r, &p, &format!("The run failed twice: {why}"), "crash", &[], "no_verdict");
-        }
-    };
-    rec.rec.verdict = Some(verdict.status.clone());
-    match verdict.status.as_str() {
-        "done" => {}
-        "needs_input" => {
-            let mut q = verdict.question.clone();
-            if !verdict.options.is_empty() {
-                q.push_str(&format!(" Options: {}.", verdict.options.join(" / ")));
-            }
-            let cause = if asks::cause_from_question(&q) == "env_blocked" { "env_blocked" } else { "agent_question" };
-            return rec.needs_input(r, &p, &q, cause, &verdict.options, "agent_asked");
-        }
-        _ => {
-            let why = if verdict.question.is_empty() { verdict.summary.clone() } else { verdict.question.clone() };
-            return rec.needs_input(r, &p, &format!("The agent could not finish: {why}"), "crash", &[], "agent_asked");
-        }
-    }
 
-    // ---- the agent says done: build the one commit that lands ----
-    // One item at a time from here to the push, so each rebases onto the one
-    // before it and is verified on top of it (agents still run side by side).
-    let land = project_mutex("land", project);
-    let _landing = match land.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
-            rec.enter("wait");
-            (r.progress)("commit", "waiting for another item to land");
-            land.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    // Build, then up to three rounds of fixes for what the check or Verify says.
+    let mut failure: Option<String> = None;
+    let mut fix_round = 0;
+    loop {
+        let prompt = match &failure {
+            None => base_prompt.clone(),
+            Some(f) => {
+                let again = prompt_for(&item, &verify, 1, "");
+                let prompt = format!(
+                    "{again}\nYour earlier work is already on this branch:\n{}\nIt did not pass. Fix this, and change nothing else (fix round {fix_round} of {MAX_FIX_ROUNDS}):\n{f}\n",
+                    earlier_work(&p.worktree)
+                );
+                let _ = fs::write(p.run_dir.join(format!("prompt-fix{fix_round}.md")), &prompt);
+                prompt
+            }
+        };
+        say(r, rec, "agent", if fix_round == 0 { "" } else { "fixing" });
+        let events = if fix_round == 0 { "events.ndjson".to_string() } else { format!("events-fix{fix_round}.ndjson") };
+        let result = run_agent(s, &p.worktree, &prompt, &p.run_dir.join(events), r.stop, r.usage, &mut *r.progress);
+        let result = match result {
+            Ok(res) => res,
+            Err(why) => {
+                park(project, &p, id);
+                let reason = if why == "stopped" { "stopped" } else { "crash" };
+                return Ok((Outcome::Interrupted { reason: why, limited: false, resets_at: None }, reason));
+            }
+        };
+        let st = &result.stats;
+        let record = &mut rec.rec;
+        record.agent_model = st.model.clone().or(record.agent_model.take());
+        record.cost_usd = match (record.cost_usd, st.cost_usd) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+        let sum = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+        record.turns = match (record.turns, st.turns) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+        record.input_tokens = sum(record.input_tokens, st.input_tokens);
+        record.output_tokens = sum(record.output_tokens, st.output_tokens);
+        record.cache_read_tokens = sum(record.cache_read_tokens, st.cache_read_tokens);
+        record.cache_creation_tokens = sum(record.cache_creation_tokens, st.cache_creation_tokens);
+        record.tool_calls += st.tool_calls;
+        record.denied += st.denied;
+        if let Some((files, ins, del)) = work_size(&p.worktree) {
+            (record.files_changed, record.insertions, record.deletions) = (Some(files), Some(ins), Some(del));
         }
-    };
+        let _ = fs::write(p.run_dir.join("verdict.json"), serde_json::to_string_pretty(&result.verdict).unwrap_or_default());
+        if result.limited {
+            park(project, &p, id);
+            return Ok((Outcome::Interrupted { reason: "usage limit".into(), limited: true, resets_at: result.resets_at }, "usage_limit"));
+        }
+        let verdict = match (result.verdict, result.problem) {
+            (Some(v), _) => v,
+            (None, problem) => {
+                let why = problem.unwrap_or_else(|| "run ended without a verdict".into());
+                if fix_round == 0 && r.attempt < 2 {
+                    park(project, &p, id);
+                    return Ok((Outcome::Interrupted { reason: why, limited: false, resets_at: None }, "no_verdict"));
+                }
+                let lead = if fix_round == 0 { "The run failed twice".to_string() } else { format!("The run failed in fix round {fix_round}") };
+                return rec.needs_input(r, &p, &format!("{lead}: {why}"), "crash", &[], "no_verdict");
+            }
+        };
+        rec.rec.verdict = Some(verdict.status.clone());
+        match verdict.status.as_str() {
+            "done" => {}
+            "needs_input" => {
+                let mut q = verdict.question.clone();
+                if !verdict.options.is_empty() {
+                    q.push_str(&format!(" Options: {}.", verdict.options.join(" / ")));
+                }
+                let cause = if asks::cause_from_question(&q) == "env_blocked" { "env_blocked" } else { "agent_question" };
+                return rec.needs_input(r, &p, &q, cause, &verdict.options, "agent_asked");
+            }
+            _ => {
+                let why = if verdict.question.is_empty() { verdict.summary.clone() } else { verdict.question.clone() };
+                return rec.needs_input(r, &p, &format!("The agent could not finish: {why}"), "crash", &[], "agent_asked");
+            }
+        }
+
+        // ---- the agent says done: build the one commit that lands ----
+        // One item at a time per project, so the tail never races another one.
+        let land = project_mutex("land", project);
+        let _landing = land.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match land_item(r, rec, &p, &item, &summary_of(&verdict), &verify)? {
+            Landing::Done(out) => return Ok(out),
+            Landing::Fix { why, question } => {
+                if fix_round >= MAX_FIX_ROUNDS {
+                    return rec.needs_input(r, &p, &question, "verify_failed", &[], "verify_failed");
+                }
+                fix_round += 1;
+                failure = Some(why);
+            }
+        }
+    }
+}
+
+/// Fix rounds the agent gets for what the check or Verify reports (develop process, section 6).
+const MAX_FIX_ROUNDS: u32 = 3;
+
+/// How one landing attempt ended.
+enum Landing {
+    Done((Outcome, &'static str)),
+    /// The check or Verify refused: `why` goes to the agent, `question` to Amit once the rounds are used.
+    Fix { why: String, question: String },
+}
+
+/// The changelog line of a landed item: `- **T9** `bug` Title: One sentence.`
+fn changelog_line(item: &bookkeeping::Item, summary: &str) -> String {
+    let title = item.text.trim().trim_end_matches('.');
+    let said = summary.lines().next().unwrap_or("").trim().trim_end_matches(['.', '!', '?', ' ']);
+    let said = if said.is_empty() { title } else { said };
+    let ty = item.item_type.as_deref().map(|t| format!(" `{t}`")).unwrap_or_default();
+    format!("- **{}**{ty} {title}: {said}.", item.id)
+}
+
+/// The subject of the one commit that lands an item: `T9 bug: Title`.
+fn landing_subject(item: &bookkeeping::Item) -> String {
+    let title = item.text.trim().trim_end_matches('.');
+    match item.item_type.as_deref() {
+        Some(t) => format!("{} {t}: {title}", item.id),
+        None => format!("{}: {title}", item.id),
+    }
+}
+
+/// The agent said done. Commit its work, rebase onto `main`, fold the item's
+/// removal from `backlog.md` and its changelog line into ONE commit that runs
+/// the check as its pre-commit hook, run Verify on that tree, publish to
+/// `main`, push, and delete the item's branch.
+fn land_item(
+    r: &mut ItemRun,
+    rec: &mut Recorder,
+    p: &Paths,
+    item: &bookkeeping::Item,
+    summary: &str,
+    verify: &str,
+) -> Result<Landing, String> {
+    let (s, project, id) = (r.settings, r.project, r.id);
     say(r, rec, "commit", "");
     commit_all(&p.worktree, &format!("{id}: work (Baton)"))?;
-    let summary = verdict.summary.trim().replace('\n', " ");
-    let summary = if summary.is_empty() { item.text.clone() } else { summary };
     let ident = commit_identity(project);
+    let hooks = check_hook_dir(project)?;
+    let hooks_arg = hooks.as_ref().map(|h| format!("core.hooksPath={}", h.display()));
+    let install_log = p.run_dir.join("install.log");
     let mut installed_at = git(&p.worktree, &["rev-parse", "HEAD"])?;
 
     for round in 0..3 {
@@ -1295,27 +1391,27 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         let base = git(&p.worktree, &["merge-base", "main", "HEAD"])?;
         let head = git(&p.worktree, &["rev-parse", "HEAD"])?;
         if base == head {
-            return rec.needs_input(r, &p, "The agent said done but changed nothing.", "no_change", &[], "no_change");
+            return rec.needs_input(r, p, "The agent said done but changed nothing.", "no_change", &[], "no_change").map(Landing::Done);
         }
-        // Squash onto the merge base, then rebase onto current main.
+        // Squash the work onto the merge base, then rebase onto current main.
         git(&p.worktree, &["reset", "--quiet", "--soft", &base])?;
-        let message = format!("{id}: {summary}\n\nBaton-Item: {id}\nBaton-Run: {run_id}");
         let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
-        args.extend(["commit", "--quiet", "--no-verify", "-m", &message]);
+        let wip = format!("{id}: work (Baton)");
+        args.extend(["commit", "--quiet", "-m", &wip]);
         git(&p.worktree, &args)?;
         say(r, rec, "rebase", "");
         if git(&p.worktree, &["rebase", "--quiet", &main]).is_err() {
             let _ = git(&p.worktree, &["rebase", "--abort"]);
-            return rec.needs_input(r, &p, "The work conflicts with newer changes on main.", "conflict", &[], "conflict");
+            return rec.needs_input(r, p, "The work conflicts with newer changes on main.", "conflict", &[], "conflict").map(Landing::Done);
         }
-
-        // Bookkeeping, as a second commit: the changelog line names the work commit's hash.
-        say(r, rec, "bookkeeping", "");
         let work = git(&p.worktree, &["rev-parse", "HEAD"])?;
-        let short = git(&p.worktree, &["rev-parse", "--short", "HEAD"])?;
+
+        // The one commit: the work, the item out of backlog.md, its line in changelog.md.
+        say(r, rec, "bookkeeping", "");
+        git(&p.worktree, &["reset", "--quiet", "--soft", "HEAD~1"])?;
         let backlog_path = p.worktree.join("backlog.md");
         let backlog = fs::read_to_string(&backlog_path).map_err(|e| e.to_string())?;
-        // The last item of a milestone raises the version by 0.1 (this item's own commit already landed in the tree).
+        // The last item of a milestone closes it (T10 owns that: unchanged here).
         let milestone = bookkeeping::finished_milestone(&backlog, id);
         let backlog = bookkeeping::remove_item(&backlog, id)?;
         let backlog = match &milestone {
@@ -1325,42 +1421,22 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
         fs::write(&backlog_path, &backlog).map_err(|e| e.to_string())?;
         let concept_path = p.worktree.join("concept.md");
         let concept = fs::read_to_string(&concept_path).ok();
-        let release = milestone.as_ref().and_then(|_| {
-            let v = bookkeeping::header_field(concept.as_deref()?, "version")?;
-            bookkeeping::next_minor(&bookkeeping::without_build(&v))
-        });
+        let release = milestone.as_ref().and_then(|_| bookkeeping::next_minor(&bookkeeping::header_field(concept.as_deref()?, "version")?));
         let changelog_path = p.worktree.join("changelog.md");
         if let Ok(log) = fs::read_to_string(&changelog_path) {
-            let ty = item.item_type.as_deref().map(|t| format!(" `{t}`")).unwrap_or_default();
-            // The item's title and the work commit; the summary goes in the commit message.
-            let line = format!("- **{}**{ty} {} {short}", item.id, sentence(&item.text));
-            let mut log = bookkeeping::add_changelog_line(&log, &line);
+            let mut log = bookkeeping::add_changelog_line(&log, &changelog_line(item, summary));
             if let Some(v) = &release {
                 log = bookkeeping::release_changelog(&log, v, &today());
             }
             fs::write(&changelog_path, log).map_err(|e| e.to_string())?;
         }
-        if let Some(c) = concept {
-            let c = bookkeeping::set_header_field(&c, "open", &bookkeeping::count_open(&backlog).to_string());
-            let c = bookkeeping::set_header_field(&c, "updated", &today());
-            let c = clean_build(&c);
-            let c = match &release {
-                Some(v) => bookkeeping::set_header_field(&c, "version", v),
-                None => c,
-            };
-            fs::write(&concept_path, c).map_err(|e| e.to_string())?;
-        }
-        if let Some(v) = &release {
+        if let (Some(v), Some(c)) = (&release, concept) {
+            fs::write(&concept_path, bookkeeping::set_header_field(&c, "version", v)).map_err(|e| e.to_string())?;
             bump_manifests(&p.worktree, &format!("{v}.0"));
         }
         git(&p.worktree, &["add", "-A"])?;
-        let message = format!("{id}: changelog and backlog (Baton)\n\nBaton-Item: {id}\nBaton-Run: {run_id}");
-        let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
-        args.extend(["commit", "--quiet", "--no-verify", "-m", &message]);
-        git(&p.worktree, &args)?;
-
-        // The guard.
-        let names = git(&p.worktree, &["diff", "--name-status", "main", "HEAD"])?;
+        // The guard, on what would land.
+        let names = git(&p.worktree, &["diff", "--cached", "--name-status", "main"])?;
         let changed: Vec<(String, String)> = names
             .lines()
             .filter_map(|l| {
@@ -1368,9 +1444,21 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
                 Some((parts.next()?.to_string(), parts.last()?.to_string()))
             })
             .collect();
-        let pkg = git(&p.worktree, &["diff", "-U1000", "main", "HEAD", "--", "package.json"]).unwrap_or_default();
+        let pkg = git(&p.worktree, &["diff", "--cached", "-U1000", "main", "--", "package.json"]).unwrap_or_default();
         if let Some(why) = guard(&changed, &pkg) {
-            return rec.needs_input(r, &p, &format!("{why}. Merge it by hand if that is intended."), "guard", &[], "guard");
+            return rec.needs_input(r, p, &format!("{why}. Merge it by hand if that is intended."), "guard", &[], "guard").map(Landing::Done);
+        }
+        let mut args: Vec<&str> = Vec::new();
+        if let Some(h) = &hooks_arg {
+            args.extend(["-c", h.as_str()]);
+        }
+        args.extend(ident.iter().map(String::as_str));
+        let subject = landing_subject(item);
+        args.extend(["commit", "--quiet", "-m", &subject]);
+        if let Err(e) = git(&p.worktree, &args) {
+            // The check refused: nothing was committed. Back to the work commit.
+            git(&p.worktree, &["reset", "--quiet", "--hard", &work])?;
+            return Ok(Landing::Fix { why: format!("The check refused the commit:\n{e}"), question: format!("The check refused the commit: {}", e.replace('\n', " ⏎ ")) });
         }
 
         // Verify the exact tree that lands.
@@ -1381,16 +1469,21 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
             if let Some(cmd) = install_command(&p.worktree) {
                 say(r, rec, "install", cmd);
                 if let Err(e) = sh_logged(s, &p.worktree, cmd, &install_log, s.install_timeout) {
-                    return rec.needs_input(r, &p, &format!("Install failed: {e}"), "install_failed", &[], "install_failed");
+                    return rec.needs_input(r, p, &format!("Install failed: {e}"), "install_failed", &[], "install_failed").map(Landing::Done);
                 }
             }
         }
         installed_at = git(&p.worktree, &["rev-parse", "HEAD"])?;
-        say(r, rec, "verify", &verify);
+        say(r, rec, "verify", verify);
         let verify_log = p.run_dir.join("verify.log");
         let _ = fs::remove_file(&verify_log);
-        if let Err(e) = sh_logged(s, &p.worktree, &verify, &verify_log, s.verify_timeout) {
-            return rec.needs_input(r, &p, &format!("Verify failed ({e}): {}", tail(&verify_log, 8).replace('\n', " ⏎ ")), "verify_failed", &[], "verify_failed");
+        if let Err(e) = sh_logged(s, &p.worktree, verify, &verify_log, s.verify_timeout) {
+            let out = tail(&verify_log, 40);
+            git(&p.worktree, &["reset", "--quiet", "--hard", &work])?;
+            return Ok(Landing::Fix {
+                why: format!("`{verify}` failed ({e}). Its last lines:\n{out}"),
+                question: format!("Verify failed ({e}): {}", tail(&verify_log, 8).replace('\n', " ⏎ ")),
+            });
         }
 
         // Publish under the lock.
@@ -1407,30 +1500,46 @@ fn run_item_inner(r: &mut ItemRun, rec: &mut Recorder) -> Result<(Outcome, &'sta
                     Ok(pushed) => (pushed, None),
                     Err(e) => (false, Some(e)),
                 };
-                remove_worktree(project, &p, true);
-                return Ok((Outcome::Done { commit, pushed, push_error }, "done"));
+                if pushed {
+                    delete_remote_branch(project, &p.branch);
+                }
+                remove_worktree(project, p, true);
+                return Ok(Landing::Done((Outcome::Done { commit, pushed, push_error }, "done")));
             }
             Err(PublishError::Moved) => {
                 say(r, rec, "rebase", &format!("main moved, round {}", round + 2));
-                // Drop the bookkeeping commit so the next round redoes it on the new main.
+                // Drop the landing commit so the next round redoes it on the new main.
                 git(&p.worktree, &["reset", "--quiet", "--hard", &work])?;
                 continue;
             }
             Err(PublishError::Blocked(m)) => {
                 // Keep the worktree and branch: the commit is ready and waits.
-                return Ok((Outcome::Blocked { message: format!("Merged work is waiting: {m}") }, "blocked"));
+                return Ok(Landing::Done((Outcome::Blocked { message: format!("Merged work is waiting: {m}") }, "blocked")));
             }
             Err(PublishError::Other(m)) => return Err(m),
         }
     }
-    rec.needs_input(r, &p, "main kept moving while this was being merged.", "main_moved", &[], "main_moved")
+    rec.needs_input(r, p, "main kept moving while this was being merged.", "main_moved", &[], "main_moved").map(Landing::Done)
+}
+
+/// Delete `item/<ID>` on origin, when it is there. Best effort.
+fn delete_remote_branch(project: &Path, branch: &str) {
+    if !has_origin(project) {
+        return;
+    }
+    let _ = with_repo_lock(project, || {
+        let _ = git(project, &["fetch", "--quiet", "--prune", "origin"]);
+        if git_ok(project, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{branch}")]) {
+            git(project, &["push", "--quiet", "origin", "--delete", branch])?;
+        }
+        Ok(())
+    });
 }
 
 /// Retry publishing a commit that was blocked by the user's folder.
 pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
-    let lid = id.to_lowercase();
-    let branch = format!("baton/{lid}");
-    let commit = git(project, &["rev-parse", &format!("refs/heads/{branch}")])?;
+    let p = item_paths(project, id);
+    let commit = git(project, &["rev-parse", &format!("refs/heads/{}", p.branch)])?;
     let main = git(project, &["rev-parse", "refs/heads/main"])?;
     if !git_ok(project, &["merge-base", "--is-ancestor", &main, &commit]) {
         requeue_blocked(project, id)?;
@@ -1442,7 +1551,9 @@ pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
                 Ok(p) => (p, None),
                 Err(e) => (false, Some(e)),
             };
-            let p = Paths { worktree: worktree_root(project).join(&lid), branch, run_dir: PathBuf::new() };
+            if pushed {
+                delete_remote_branch(project, &p.branch);
+            }
             remove_worktree(project, &p, true);
             Ok(Outcome::Done { commit, pushed, push_error })
         }
@@ -1456,41 +1567,22 @@ pub fn retry_blocked(project: &Path, id: &str) -> Result<Outcome, String> {
 }
 
 /// Blocked work that can no longer land as built (main moved, or another item
-/// is already the one waiting): drop its bookkeeping commit and park the work,
-/// so the card runs again from Open instead of carrying a stale changelog line.
+/// is already the one waiting): take the item's removal and changelog line back
+/// out of the landing commit and park the work, so the item runs again from
+/// Open instead of carrying a stale changelog line.
 pub fn requeue_blocked(project: &Path, id: &str) -> Result<(), String> {
     let p = item_paths(project, id);
     let tip = format!("refs/heads/{}", p.branch);
-    if git(project, &["log", "-1", "--format=%s", &tip])? == format!("{id}: changelog and backlog (Baton)") {
-        if p.worktree.join(".git").exists() {
-            git(&p.worktree, &["reset", "--quiet", "--hard", "HEAD~1"])?;
-        } else {
-            let parent = git(project, &["rev-parse", &format!("{tip}~1")])?;
-            git(project, &["update-ref", &tip, &parent])?;
-        }
+    let subject = git(project, &["log", "-1", "--format=%s", &tip])?;
+    if !subject.ends_with("(Baton)") {
+        // The landing commit: back to work-in-progress, with the two files as `main` has them.
+        ensure_worktree(project, &p)?;
+        git(&p.worktree, &["reset", "--quiet", "--soft", "HEAD~1"])?;
+        git(&p.worktree, &["checkout", "--quiet", "HEAD", "--", "backlog.md", "changelog.md"])?;
+        commit_all(&p.worktree, &format!("{id}: work (Baton)"))?;
     }
     park(project, &p, id);
     Ok(())
-}
-
-/// When the project folder is on `main` and backlog.md has uncommitted
-/// changes (cards added or triaged on the board), commit that file alone so
-/// the runner, which reads `main`, sees them. Other changes are left as they
-/// are. True when a commit was made.
-pub fn commit_backlog(project: &Path) -> Result<bool, String> {
-    with_repo_lock(project, || commit_backlog_unlocked(project))
-}
-
-/// `commit_backlog` for a caller that already holds the repo lock.
-fn commit_backlog_unlocked(project: &Path) -> Result<bool, String> {
-    if git(project, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default() != "refs/heads/main" {
-        return Ok(false);
-    }
-    if git(project, &["status", "--porcelain", "--", "backlog.md"])?.is_empty() {
-        return Ok(false);
-    }
-    git(project, &["commit", "--quiet", "--only", "-m", "backlog (Baton)", "--", "backlog.md"])?;
-    Ok(true)
 }
 
 /// backlog.md as it is on `main`, byte for byte.
@@ -1520,16 +1612,16 @@ pub fn cleanup_after_crash(project: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `main` already has a commit for this item (recovery).
-/// A title as a sentence for the changelog: trimmed, ending in a full stop.
-fn sentence(title: &str) -> String {
-    let t = title.trim();
-    if t.ends_with(['.', '!', '?']) { t.to_string() } else { format!("{t}.") }
-}
-
+/// Whether `main` already has the commit that landed this item (recovery):
+/// a subject that starts with its ID, as `T9 bug: Title` does.
 pub fn landed(project: &Path, id: &str) -> bool {
-    git(project, &["log", "main", "-n", "200", "--format=%(trailers:key=Baton-Item,valueonly)"])
-        .map(|out| out.lines().any(|l| l.trim().eq_ignore_ascii_case(id)))
+    git(project, &["log", "main", "-n", "200", "--format=%s"])
+        .map(|out| {
+            out.lines().any(|l| {
+                let first = l.split(|c: char| c == ' ' || c == ':').next().unwrap_or("");
+                first.eq_ignore_ascii_case(id)
+            })
+        })
         .unwrap_or(false)
 }
 

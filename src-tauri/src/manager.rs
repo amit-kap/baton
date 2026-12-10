@@ -210,6 +210,8 @@ pub struct ProjectState {
     /// Was running when Baton last stopped; offer to resume.
     pub resume_offer: bool,
     pub wait_until: Option<i64>,
+    /// The report of the last run, in plain text.
+    pub report: Option<String>,
 }
 
 impl ProjectState {
@@ -262,6 +264,10 @@ struct Flight {
     end: Option<End>,
     /// Something landed in this run: the app is rebuilt when Open empties.
     landed: bool,
+    /// Items that landed in this run, in order, each with its title (for the run report).
+    landed_items: Vec<(String, String)>,
+    /// Titles of the items taken, by ID.
+    titles: HashMap<String, String>,
 }
 
 /// What the loop found when it looked for the next item.
@@ -699,19 +705,6 @@ impl Manager {
         self.with_live(project, |l| l.state.mode.clone())
     }
 
-    /// How many items a project may work on at once; stored with its state, clamped to 1..=3.
-    pub fn set_max_items(&self, project: &str, max_items: usize) {
-        self.update(project, |s| s.max_items = clamp_items(max_items));
-        self.look_again(project);
-    }
-
-    /// Wake the project's loop, if it is running, to look for an item.
-    fn look_again(&self, project: &str) {
-        if let Some(tx) = self.projects.lock().unwrap().get(project).and_then(|l| l.wake.clone()) {
-            let _ = tx.send(Wake::Look);
-        }
-    }
-
     // ----- updated stamps -----
 
     pub fn card_updated(&self, project: &str) -> HashMap<String, Stamp> {
@@ -875,6 +868,7 @@ impl Manager {
             l.stop.store(false, Ordering::SeqCst);
             l.state.mode = Mode::Running;
             l.state.message = None;
+            l.state.report = None;
             l.state.resume_offer = false;
             false
         });
@@ -979,9 +973,61 @@ impl Manager {
     /// The project's run: keeps up to `max_items` items in flight, each on its
     /// own thread, and ends once none is in flight and none may start.
     fn project_loop(&self, project: &str) -> Result<(), String> {
+        let mut run = Flight::default();
+        let result = self.project_loop_run(project, &mut run);
+        self.report(project, &run, &result);
+        result
+    }
+
+    /// The run report (develop process, section 6): what landed, which items wait
+    /// for Amit, what is in the Inbox and what is not pushed. Plain text, kept in
+    /// the run log as a `run_report` event and in the project's state.
+    fn report(&self, project: &str, run: &Flight, result: &Result<(), String>) {
+        let path = Path::new(project);
+        let name = runner::project_name(path);
+        let backlog = runner::main_backlog(path).unwrap_or_default();
+        let mut lines = vec![format!("Run report for {name}")];
+        if run.landed_items.is_empty() {
+            lines.push("Landed: nothing".to_string());
+        } else {
+            lines.push("Landed:".to_string());
+            lines.extend(run.landed_items.iter().map(|(id, title)| format!("  {id} {title}")));
+        }
+        let waiting = bookkeeping::needs_input_items(&backlog);
+        if waiting.is_empty() {
+            lines.push("Questions for Amit: none".to_string());
+        } else {
+            lines.push("Questions for Amit:".to_string());
+            lines.extend(waiting.iter().map(|(id, q)| format!("  {id}: {q}")));
+        }
+        lines.push(format!("Inbox: {}", bookkeeping::count_inbox(&backlog)));
+        lines.push(format!("Open items left: {}", bookkeeping::count_open(&backlog)));
+        let unpushed = runner::not_pushed(path);
+        lines.push(if unpushed.is_empty() { "Not pushed: nothing".to_string() } else { format!("Not pushed: {}", unpushed.join(", ")) });
+        if let Err(e) = result {
+            lines.push(format!("Stopped: {e}"));
+        }
+        lines.push("What should I do differently next time?".to_string());
+        let text = lines.join("\n");
+        self.log_event(project, "run_report", None, Some(&text));
+        let summary = format!(
+            "Run ended: {} landed, {} with a question, Inbox {}{}",
+            run.landed_items.len(),
+            waiting.len(),
+            bookkeeping::count_inbox(&backlog),
+            if unpushed.is_empty() { String::new() } else { format!(", not pushed: {}", unpushed.join(", ")) }
+        );
+        self.update(project, |s| {
+            s.report = Some(text);
+            if result.is_ok() && s.mode != Mode::Blocked {
+                s.message = Some(summary);
+            }
+        });
+    }
+
+    fn project_loop_run(&self, project: &str, run: &mut Flight) -> Result<(), String> {
         let path = PathBuf::from(project);
         let (pause, stop) = self.flags(project);
-        let mut run = Flight::default();
 
         // Merged work that waited on the folder goes first.
         if let Some(id) = self.with_live(project, |l| l.state.blocked_item.clone()) {
@@ -995,6 +1041,7 @@ impl Manager {
                 }
                 Ok(Outcome::Done { push_error, .. }) => {
                     run.landed = true;
+                    run.landed_items.push((id.clone(), String::new()));
                     self.update(project, |s| s.blocked_item = None);
                     if let Some(e) = push_error {
                         return Err(format!("Push failed: {e}"));
@@ -1028,7 +1075,7 @@ impl Manager {
                 }
             }
             if run.end.is_none() && !pause.load(Ordering::SeqCst) && run.busy.len() < self.max_items(project) {
-                let picked = self.pick(project, &path, &run, &pause);
+                let picked = self.pick(project, &path, run, &pause);
                 held = matches!(picked, Ok(Pick::Held));
                 match picked {
                     Ok(Pick::Item(item)) => {
@@ -1036,7 +1083,8 @@ impl Manager {
                         if run.busy.is_empty() && !self.take_slot(project, &pause) {
                             return Ok(());
                         }
-                        let attempt = self.claim(project, &mut run, &item.id);
+                        run.titles.insert(item.id.clone(), item.text.clone());
+                        let attempt = self.claim(project, run, &item.id);
                         let (tx, path, stop) = (tx.clone(), &path, &*stop);
                         scope.spawn(move || {
                             let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| self.run_one(project, path, &item.id, attempt, stop)))
@@ -1053,7 +1101,7 @@ impl Manager {
                         return Ok(());
                     }
                     Ok(_) => {}
-                    Err(e) => self.end(project, &mut run, End::Fail(e)),
+                    Err(e) => self.end(project, run, End::Fail(e)),
                 }
             }
             if run.busy.is_empty() {
@@ -1067,7 +1115,7 @@ impl Manager {
             done.extend(rx.try_iter());
             for wake in done {
                 if let Wake::Finished(f) = wake {
-                    self.reap(project, &path, &stop, &mut run, f);
+                    self.reap(project, &path, &stop, run, f);
                 }
             }
         });
@@ -1077,8 +1125,11 @@ impl Manager {
 
     /// Read each time round, so a change applies at the next pick. A plain
     /// read: `with_live` would rewrite the state file every few seconds.
-    fn max_items(&self, project: &str) -> usize {
-        self.projects.lock().unwrap().get(project).map(|l| clamp_items(l.state.max_items)).unwrap_or(1)
+    ///
+    /// A run takes one item at a time per project (develop process, section 6),
+    /// whatever the stored setting says.
+    fn max_items(&self, _project: &str) -> usize {
+        1
     }
 
     /// The first item in Open on main that is not in flight, after committing
@@ -1112,10 +1163,12 @@ impl Manager {
             return Ok(Pick::Held);
         }
         self.picks.fetch_add(1, Ordering::SeqCst);
-        runner::commit_backlog(path).map_err(|e| format!("Could not commit backlog.md: {e}"))?;
+        // Fetch, push what GitHub lacks, and refuse a folder with uncommitted files.
+        runner::prepare(path)?;
         self.reconcile(project);
         let backlog = runner::main_backlog(path)?;
-        Ok(match bookkeeping::first_open_item(&backlog, &run.busy) {
+        let changelog = runner::git_run(path, &["show", "main:changelog.md"]).unwrap_or_default();
+        Ok(match bookkeeping::next_to_build(&backlog, &changelog, &run.busy) {
             Some(item) => Pick::Item(item),
             None => Pick::Empty,
         })
@@ -1177,6 +1230,8 @@ impl Manager {
             Err(e) => self.end(project, run, End::Fail(format!("{id}: {e}"))),
             Ok(Outcome::Done { push_error, .. }) => {
                 run.landed = true;
+                let title = run.titles.get(&id).cloned().unwrap_or_default();
+                run.landed_items.push((id.clone(), title));
                 self.update(project, |s| {
                     s.attempts.remove(&id);
                 });
@@ -1523,6 +1578,7 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
         fs::write(project.join("AGENTS.md"), "Verify: `true`\n").unwrap();
+        fs::write(project.join("changelog.md"), "# Changelog\n").unwrap();
         fs::write(project.join("backlog.md"), "## Open items\n- **T1** `feat` one\n- **T2** `feat` two\n- **T3** `feat` ask\n\n## Parked\n").unwrap();
         sh(&project, "git add -A && git commit -qm init");
         let home = tmp.path().join("home");
@@ -1542,7 +1598,10 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         }
         let state = m.snapshot(&[p.clone()]).projects.into_iter().next().unwrap();
         assert_eq!(state.mode, Mode::Stopped);
-        assert_eq!(state.message.as_deref(), None);
+        let report = state.report.clone().unwrap();
+        assert!(state.message.as_deref().unwrap().starts_with("Run ended: 2 landed, 1 with a question, Inbox 0"), "{:?}", state.message);
+        assert!(report.starts_with("Run report for demo\nLanded:\n  T1 one\n  T2 two\nQuestions for Amit:\n  T3: Red or blue?\nInbox: 0\n"), "{report}");
+        assert!(report.ends_with("What should I do differently next time?"), "{report}");
         assert!(project.join("T1.txt").exists() && project.join("T2.txt").exists());
         let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
         assert!(backlog.contains("- **T3** `feat` ask\n  Question: Red or blue?\n"), "the question stays on the item in Open items: {backlog}");
@@ -1551,6 +1610,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         // The run log: a start event, then one run line per item.
         let log = runlog::read(&home);
         assert!(log.iter().any(|e| matches!(e, runlog::Entry::Event(ev) if ev.event == "start" && ev.project == "demo")), "{log:?}");
+        assert!(log.iter().any(|e| matches!(e, runlog::Entry::Event(ev) if ev.event == "run_report" && ev.detail.as_deref() == Some(report.as_str()))), "the report is in the run log");
         let runs: Vec<&runlog::RunRecord> = log.iter().filter_map(|e| if let runlog::Entry::Run(r) = e { Some(r) } else { None }).collect();
         let seen: Vec<(&str, &str, &str)> = runs.iter().map(|r| (r.item.as_str(), r.outcome.as_str(), r.reason.as_str())).collect();
         assert_eq!(seen, [("T1", "done", "done"), ("T2", "done", "done"), ("T3", "needs_input", "agent_asked")]);
@@ -1674,11 +1734,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         assert_eq!(v["running"][1]["itemId"], "T2");
         assert_eq!(v["current"]["itemId"], "T1");
         assert_eq!(v["maxItems"], 1);
-        m.set_max_items(&p, 9);
-        assert_eq!(m.snapshot(&[p.clone()]).projects[0].max_items, 3);
-        m.set_max_items(&p, 0);
-        assert_eq!(m.snapshot(&[p.clone()]).projects[0].max_items, 1);
-        m.set_max_items(&p, 2);
+        m.update(&p, |s| s.max_items = 2);
         let m2 = Manager::new(home, String::new(), Box::new(|| {}));
         let s = m2.snapshot(&[p]).projects.into_iter().next().unwrap();
         assert_eq!(s.max_items, 2);
@@ -1747,8 +1803,6 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         format!("i=0; until {cond} || [ $i -ge 400 ]; do sleep 0.05; i=$((i+1)); done; {cond} || touch \"$M/alone-$id\"")
     }
 
-    const TWO_STARTED: &str = r#"[ $(ls "$M" | grep -c '^started-') -ge 2 ]"#;
-
     /// Start the project and wait until its loop has ended.
     fn run_to_end(m: &Arc<Manager>, p: &str) -> ProjectState {
         m.start(p).unwrap();
@@ -1767,7 +1821,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
     fn manager(tmp: &Path, agent: String, max_items: usize, p: &str) -> Arc<Manager> {
         let m = Manager::new(tmp.join("home"), std::env::var("PATH").unwrap(), Box::new(|| {}));
         m.set_config(Config { agent_cmd: agent, ..Config::default() });
-        m.set_max_items(p, max_items);
+        m.update(p, |s| s.max_items = max_items);
         m
     }
 
@@ -1783,21 +1837,19 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         }
     }
 
-    /// R8: items at once with real Claude sessions (Haiku, low effort) on a
-    /// throwaway project. Run by hand; it spends usage:
+    /// R8: one item at a time with real Claude sessions (Haiku, low effort) on
+    /// a throwaway project. Run by hand; it spends usage:
     /// `cargo test --manifest-path src-tauri/Cargo.toml real_sessions -- --ignored --nocapture`
     #[test]
     #[ignore]
-    fn real_sessions_items_at_once() {
+    fn real_sessions_one_item_at_a_time() {
         let tmp = tempfile::tempdir().unwrap();
-        // R8_CASE=3 runs only the Blocked case.
-        let only_blocked = std::env::var("R8_CASE").as_deref() == Ok("3");
         let project = tmp.path().join("projects/real");
         fs::create_dir_all(&project).unwrap();
         sh(&project, "git init -q -b main && git config user.name T && git config user.email t@e");
         fs::write(project.join("AGENTS.md"), "Verify: `true`\n\nA test project. Do only what the item says.\n").unwrap();
         let item = |id: &str| format!("- **{id}** `chore` Write {id}.txt\n  Create the file `{id}.txt` containing the single line `{id}`. Change nothing else.\n");
-        let all: &[&str] = if only_blocked { &["T3", "T4"] } else { &["T1", "T2", "T3", "T4"] };
+        let all = ["T1", "T2", "T3", "T4"];
         let open: String = all.iter().map(|id| item(id)).collect();
         fs::write(project.join("backlog.md"), format!("## Open items\n{open}\n## Parked\n")).unwrap();
         fs::write(project.join("changelog.md"), "# Changelog\n\n## Unreleased\n").unwrap();
@@ -1805,7 +1857,6 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let p = project.to_string_lossy().to_string();
         let m = Manager::new(tmp.path().join("home"), std::env::var("PATH").unwrap(), Box::new(|| {}));
         m.set_card_model(&p, PROJECT_KEY, Some("haiku".into()), Some("low".into())).unwrap();
-        m.set_max_items(&p, 2);
         let state = |m: &Arc<Manager>| m.snapshot(&[p.clone()]).projects.into_iter().find(|s| s.path == p).unwrap();
         let ids = |s: &ProjectState| s.running.iter().map(|c| c.item_id.clone()).collect::<Vec<_>>();
         let landed = |id: &str| runner::landed(&project, id);
@@ -1817,8 +1868,6 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
                     eprintln!("state: {}", serde_json::to_string_pretty(&s).unwrap());
                     eprintln!("main: {}", runner::git_run(&project, &["log", "--oneline", "-8", "main"]).unwrap_or_default());
                     eprintln!("status: {}", runner::git_run(&project, &["status", "--short"]).unwrap_or_default());
-                    let runs = tmp.path().join("home");
-                    eprintln!("home files: {}", String::from_utf8_lossy(&Command::new("find").arg(&runs).output().unwrap().stdout));
                     panic!("timed out waiting for {what}");
                 }
                 std::thread::sleep(Duration::from_millis(250));
@@ -1826,80 +1875,61 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
             eprintln!("ok: {what}");
         };
 
-        if !only_blocked {
-        // 1. Two items in flight, then Stop now.
+        // 1. T1 alone is in flight, then Stop now.
         m.start(&p).unwrap();
-        wait("two in flight", 120, Box::new(|| state(&m).running.len() == 2));
-        assert_eq!(ids(&state(&m)), ["T1", "T2"]);
-        wait("an agent working", 180, Box::new(|| state(&m).running.iter().any(|c| c.phase == "agent")));
+        wait("T1 in flight", 120, Box::new(|| state(&m).running.len() == 1));
+        assert_eq!(ids(&state(&m)), ["T1"]);
+        wait("the agent working", 180, Box::new(|| state(&m).running.iter().any(|c| c.phase == "agent")));
         std::thread::sleep(Duration::from_secs(3));
-        eprintln!("   phases at Stop now: {:?}", state(&m).running.iter().map(|c| (c.item_id.clone(), c.phase.clone())).collect::<Vec<_>>());
-        let stopped_at = std::time::Instant::now();
+        assert_eq!(state(&m).running.len(), 1, "never a second item");
         m.stop_now(&p);
         wait("Stop now ends the run", 60, Box::new(|| !m.is_running(&p)));
-        eprintln!("   Stop now took {:?}", stopped_at.elapsed());
         let s = state(&m);
         assert_eq!(s.mode, Mode::Stopped);
         assert!(s.running.is_empty() && s.current.is_none(), "{:?}", s.running);
-        assert!(!landed("T1") && !landed("T2"), "nothing landed");
-        assert!(s.attempts.get("T1").copied().unwrap_or(0) == 0, "Stop is not an attempt: {:?}", s.attempts);
+        assert!(!landed("T1"), "nothing landed");
+        assert_eq!(s.attempts.get("T1").copied().unwrap_or(0), 0, "Stop is not an attempt: {:?}", s.attempts);
         let strays = Command::new("pgrep").args(["-f", &runner::worktree_root(&project).to_string_lossy()]).output().unwrap();
         assert!(String::from_utf8_lossy(&strays.stdout).trim().is_empty(), "no agent left running");
 
-        // 2. A usage hold while two run: both finish, nothing new starts.
+        // 2. A usage hold while T1 runs: it finishes, nothing new starts.
         m.start(&p).unwrap();
-        wait("two in flight again", 120, Box::new(|| state(&m).running.len() == 2));
-        assert_eq!(ids(&state(&m)), ["T1", "T2"], "the stopped items run first");
+        wait("T1 in flight again", 120, Box::new(|| state(&m).running.len() == 1));
+        assert_eq!(ids(&state(&m)), ["T1"], "the stopped item runs first");
         let before = Config { ..m.config.lock().unwrap().clone() };
         m.set_config(Config { five_hour_hold: 0.0, weekly_hold: 0.0, ..before.clone() });
-        wait("T1 and T2 land", 600, Box::new(|| landed("T1") && landed("T2")));
+        wait("T1 lands", 600, Box::new(|| landed("T1")));
         wait("the hold shows", 60, Box::new(|| state(&m).mode == Mode::WaitingLimit));
         let s = state(&m);
-        eprintln!("   hold message: {:?}", s.message);
-        assert!(s.running.is_empty(), "T3 did not start: {:?}", s.running);
+        assert!(s.running.is_empty(), "T2 did not start: {:?}", s.running);
         assert!(s.message.as_deref().unwrap_or("").starts_with("Holding"), "{:?}", s.message);
         m.pause(&p);
         wait("pause ends the hold", 30, Box::new(|| !m.is_running(&p)));
         m.set_config(before);
-        }
 
-        // 3. Two Blocked items: the folder has uncommitted changelog edits.
-        let changelog = project.join("changelog.md");
-        let clean = fs::read_to_string(&changelog).unwrap();
-        fs::write(&changelog, format!("{clean}- by hand, not committed\n")).unwrap();
+        // 3. A folder with an uncommitted file is not run; once it is clean, the rest land in order.
+        fs::write(project.join("notes.txt"), "mine\n").unwrap();
         m.start(&p).unwrap();
-        wait("T3 and T4 in flight", 120, Box::new(|| state(&m).running.len() == 2));
-        // A Blocked project still counts as running (it waits on the folder).
-        wait("the run ends blocked", 600, Box::new(|| {
-            let s = state(&m);
-            s.mode == Mode::Blocked && s.running.is_empty()
-        }));
+        wait("the run refuses", 60, Box::new(|| !m.is_running(&p)));
         let s = state(&m);
-        eprintln!("   blocked: {:?} {:?}", s.blocked_item, s.message);
-        assert_eq!(s.mode, Mode::Blocked);
-        let first = s.blocked_item.clone().expect("one item waits as Blocked");
-        let second = if first == "T3" { "T4" } else { "T3" };
-        assert!(!landed("T3") && !landed("T4"));
-        let open_ids = bookkeeping::first_open_item(&runner::main_backlog(&project).unwrap(), &[first.clone()]).map(|i| i.id);
-        assert_eq!(open_ids.as_deref(), Some(second), "the second is back in Open");
-        // Clearing the folder lets the waiting one land and the second run again.
-        fs::write(&changelog, clean).unwrap();
+        assert_eq!(s.message.as_deref(), Some("uncommitted files: notes.txt"));
+        assert!(s.running.is_empty() && !landed("T2"));
+        fs::remove_file(project.join("notes.txt")).unwrap();
         m.start(&p).unwrap();
-        wait("both land after the folder is clean", 600, Box::new(|| !m.is_running(&p)));
+        wait("the rest land", 900, Box::new(|| !m.is_running(&p)));
         let s = state(&m);
         assert_eq!(s.mode, Mode::Stopped, "{:?}", s.message);
-        assert!(s.blocked_item.is_none());
-        for &id in all {
+        for id in all {
             assert!(landed(id), "{id} landed");
             assert_eq!(fs::read_to_string(project.join(format!("{id}.txt"))).unwrap_or_default().trim(), id);
         }
         eprintln!("R8: all cases behaved");
     }
 
-    /// With a free place and nothing to pick, the loop does not look at git
-    /// again until backlog.md changes; a new card then starts at once.
+    /// While an item runs the loop looks at nothing; a card committed to the
+    /// board meanwhile is taken next, once the item has landed.
     #[test]
-    fn an_idle_place_waits_for_a_backlog_change() {
+    fn a_running_item_blocks_looking_and_a_backlog_commit_is_picked_up_next() {
         let tmp = tempfile::tempdir().unwrap();
         let (project, marks) = demo(tmp.path(), "demo", &["T1"], "true");
         let p = project.to_string_lossy().to_string();
@@ -1909,59 +1939,55 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         std::thread::sleep(Duration::from_millis(300));
         let picks = m.picks.load(Ordering::SeqCst);
         std::thread::sleep(LOOK_AGAIN * 2);
-        assert_eq!(m.picks.load(Ordering::SeqCst), picks, "no looking while nothing changed");
-        let backlog = fs::read_to_string(project.join("backlog.md")).unwrap();
-        fs::write(project.join("backlog.md"), backlog.replace("## Parked", "- **T2** `feat` item T2\n\n## Parked")).unwrap();
-        let asked = std::time::Instant::now();
-        wait_for(|| marks.join("started-T2").exists());
-        assert!(asked.elapsed() < Duration::from_secs(10), "the new card started on the change");
+        assert_eq!(m.picks.load(Ordering::SeqCst), picks, "no looking while an item runs");
+        runner::backlog_action(&project, |backlog, _| {
+            Ok(runner::FileEdit {
+                backlog: backlog.replace("## Parked", "- **T2** `feat` item T2\n\n## Parked"),
+                changelog: None,
+                message: "Backlog: open T2".into(),
+            })
+        })
+        .unwrap();
+        assert!(!marks.join("started-T2").exists(), "one item at a time");
         fs::write(marks.join("go"), "").unwrap();
         wait_for(|| !m.is_running(&p));
         assert_clean_marks(&marks);
+        assert_eq!(log_lines(&marks), ["start T1", "end T1", "start T2", "end T2"]);
         for id in ["T1", "T2"] {
             assert!(runner::landed(&project, id), "{id} landed");
         }
     }
-
+    /// A stored limit above one changes nothing: a project builds one item at a time.
     #[test]
-    fn two_items_run_at_once_and_all_three_land() {
+    fn a_stored_limit_of_two_still_runs_one_item_at_a_time() {
         let tmp = tempfile::tempdir().unwrap();
         let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2", "T3"], "true");
         let p = project.to_string_lossy().to_string();
-        // Each agent waits until a second one has started: it can only pass if two are in flight.
-        let m = manager(tmp.path(), stand_in(&marks, &until(TWO_STARTED)), 2, &p);
+        let m = manager(tmp.path(), stand_in(&marks, "sleep 0.2"), 2, &p);
         let s = run_to_end(&m, &p);
         assert_eq!(s.mode, Mode::Stopped);
-        assert_eq!(s.message, None);
+        assert!(s.message.as_deref().unwrap().starts_with("Run ended: 3 landed"), "{:?}", s.message);
         assert!(s.running.is_empty() && s.current.is_none());
         assert_clean_marks(&marks);
-        let log = log_lines(&marks);
-        let mut first_two = log[..2].to_vec();
-        first_two.sort();
-        assert_eq!(first_two, ["start T1", "start T2"], "two in flight together: {log:?}");
-        let t3 = log.iter().position(|l| l == "start T3").unwrap();
-        assert!(log[..t3].iter().any(|l| l.starts_with("end ")), "the third waits for a free place: {log:?}");
-        assert_eq!(log.iter().filter(|l| l.starts_with("start ")).count(), 3, "each item ran once: {log:?}");
+        assert_eq!(log_lines(&marks), ["start T1", "end T1", "start T2", "end T2", "start T3", "end T3"]);
         for id in ["T1", "T2", "T3"] {
             assert!(project.join(format!("{id}.txt")).exists(), "{id} landed");
             assert!(runner::landed(&project, id));
         }
         assert!(bookkeeping::first_open_item(&runner::main_backlog(&project).unwrap(), &[]).is_none());
     }
-
     #[test]
-    fn tails_take_turns_and_each_verify_sits_on_the_last_landing() {
+    fn each_verify_sits_on_the_last_landing() {
         let tmp = tempfile::tempdir().unwrap();
         let m_dir = tmp.path().join("marks-demo");
         // Verify holds an atomic mkdir lock: two verifies at once would fail one item.
         let verify = format!("mkdir '{0}/tail' || exit 7; git rev-parse HEAD >> '{0}/verified'; sleep 0.2; rmdir '{0}/tail'", m_dir.display());
         let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2", "T3"], &verify);
         let p = project.to_string_lossy().to_string();
-        // Both agents finish together, so both tails would race without the lock.
-        let m = manager(tmp.path(), stand_in(&marks, &until(TWO_STARTED)), 2, &p);
+        let m = manager(tmp.path(), stand_in(&marks, "true"), 2, &p);
         let s = run_to_end(&m, &p);
         assert_eq!(s.mode, Mode::Stopped);
-        assert_eq!(s.message, None);
+        assert!(s.message.as_deref().unwrap().starts_with("Run ended: 3 landed"), "{:?}", s.message);
         assert_clean_marks(&marks);
         let verified: Vec<String> = fs::read_to_string(marks.join("verified")).unwrap().lines().map(String::from).collect();
         assert_eq!(verified.len(), 3, "one verify per item, no round lost to main moving: {verified:?}");
@@ -1971,12 +1997,11 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         for pair in verified.windows(2) {
             assert!(runner::git_run(&project, &["merge-base", "--is-ancestor", &pair[0], &pair[1]]).is_ok(), "{pair:?}");
         }
-        let landed_tips = git(&["log", "main", "--format=%H", "--grep", "changelog and backlog (Baton)"]);
+        let landed_tips = git(&["log", "main", "--format=%H", "--grep", "^T[0-9]* feat: "]);
         let mut landed_tips: Vec<&str> = landed_tips.lines().collect();
         landed_tips.reverse();
         assert_eq!(landed_tips, verified, "each landing is exactly the commit that was verified");
     }
-
     #[test]
     fn max_items_one_keeps_one_at_a_time_in_file_order() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1985,7 +2010,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let m = manager(tmp.path(), stand_in(&marks, "true"), 1, &p);
         let s = run_to_end(&m, &p);
         assert_eq!(s.mode, Mode::Stopped);
-        assert_eq!(s.message, None);
+        assert!(s.message.as_deref().unwrap().starts_with("Run ended: 3 landed"), "{:?}", s.message);
         assert_clean_marks(&marks);
         assert_eq!(log_lines(&marks), ["start T1", "end T1", "start T2", "end T2", "start T3", "end T3"]);
         let changelog = fs::read_to_string(project.join("changelog.md")).unwrap();
@@ -1994,14 +2019,14 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
     }
 
     #[test]
-    fn pause_with_two_in_flight_finishes_both_and_starts_no_third() {
+    fn pause_finishes_the_item_in_flight_and_starts_no_next() {
         let tmp = tempfile::tempdir().unwrap();
         let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2", "T3"], "true");
         let p = project.to_string_lossy().to_string();
         let go = format!("[ -e '{}/go' ]", marks.display());
         let m = manager(tmp.path(), stand_in(&marks, &until(&go)), 2, &p);
         m.start(&p).unwrap();
-        wait_for(|| m.snapshot(&[p.clone()]).projects[0].running.len() == 2);
+        wait_for(|| m.snapshot(&[p.clone()]).projects[0].running.len() == 1);
         m.pause(&p);
         assert_eq!(m.mode_of(&p), Mode::Pausing);
         fs::write(marks.join("go"), "").unwrap();
@@ -2010,11 +2035,10 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         assert_eq!(s.mode, Mode::Stopped);
         assert!(s.running.is_empty());
         assert_clean_marks(&marks);
-        assert!(project.join("T1.txt").exists() && project.join("T2.txt").exists(), "both finished");
-        assert!(!marks.join("started-T3").exists(), "no third started");
-        assert_eq!(bookkeeping::first_open_item(&runner::main_backlog(&project).unwrap(), &[]).unwrap().id, "T3");
+        assert!(project.join("T1.txt").exists(), "the item in flight finished");
+        assert!(!marks.join("started-T2").exists(), "no next one started");
+        assert_eq!(bookkeeping::first_open_item(&runner::main_backlog(&project).unwrap(), &[]).unwrap().id, "T2");
     }
-
     #[test]
     fn recovery_cleans_every_item_in_flight_and_offers_resume() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2026,7 +2050,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         for (project, ids) in [(&two, vec!["t1", "t2"]), (&old, vec!["t11"])] {
             let root = runner::worktree_root(project);
             for id in ids {
-                sh(project, &format!("git worktree add -q -b baton/{id} '{}' main", root.join(id).display()));
+                sh(project, &format!("git worktree add -q -b item/{} '{}' main", id.to_uppercase(), root.join(id).display()));
                 fs::write(root.join(id).join("wip.txt"), id).unwrap();
             }
         }
@@ -2042,7 +2066,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         m.recover(&[p_two.clone(), p_old.clone()]);
         for (project, id) in [(&two, "t1"), (&two, "t2"), (&old, "t11")] {
             assert!(!runner::worktree_root(project).join(id).exists(), "{id}: worktree removed");
-            assert_eq!(runner::git_run(project, &["show", &format!("baton/{id}:wip.txt")]).unwrap(), id, "{id}: work kept on its branch");
+            assert_eq!(runner::git_run(project, &["show", &format!("item/{}:wip.txt", id.to_uppercase())]).unwrap(), id, "{id}: work kept on its branch");
         }
         for s in m.snapshot(&[p_two, p_old]).projects {
             assert_eq!(s.mode, Mode::Stopped, "{}", s.path);
@@ -2056,8 +2080,8 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let tmp = tempfile::tempdir().unwrap();
         let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2"], "true");
         let p = project.to_string_lossy().to_string();
-        // T1 crashes once (no verdict) while T2 is still running, with a free place left
-        // (max 3): it must come back once, after its first run ended. T2 waits for that.
+        // T1 crashes once (no verdict): it comes back once, after its first run ended, and
+        // before T2 starts (one item at a time). T2's wait is then already over.
         let wait = format!(
             "if [ \"$id\" = T1 ] && [ ! -e \"$M/failed-T1\" ]; then touch \"$M/failed-T1\"; echo \"fail T1\" >> \"$M/log\"; rmdir \"$M/in-$id\"; exit 1; fi\n\
              if [ \"$id\" = T1 ]; then touch \"$M/retried-T1\"; fi\n\
@@ -2067,7 +2091,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let m = manager(tmp.path(), stand_in(&marks, &wait), 3, &p);
         let s = run_to_end(&m, &p);
         assert_eq!(s.mode, Mode::Stopped);
-        assert_eq!(s.message, None);
+        assert!(s.message.as_deref().unwrap().starts_with("Run ended: 2 landed"), "{:?}", s.message);
         assert!(s.attempts.is_empty(), "{:?}", s.attempts);
         assert_clean_marks(&marks);
         let log = log_lines(&marks);
@@ -2077,5 +2101,59 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         assert!(starts[0] < fail && fail < starts[1], "the retry starts after the first run ended: {log:?}");
         assert_eq!(log.iter().filter(|l| *l == "start T2").count(), 1, "{log:?}");
         assert!(project.join("T1.txt").exists() && project.join("T2.txt").exists());
+    }
+
+    /// The run takes T1 first, skips an item that waits for an answer, goes
+    /// through the items above the first milestone, then the milestones in order.
+    #[test]
+    fn a_run_takes_t1_first_and_skips_waiting_items() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, marks) = demo(tmp.path(), "demo", &["T9"], "true");
+        let backlog = "## Open items\n- **T9** `feat` loose\n- **T8** `feat` waits\n  Question: blue or green?\n\n### M1 v1\nGoal: it works.\n- **T4** `feat` after\n- **T1** `chore` Set up the project\n- **T5** `feat` last\n\n## Parked\n";
+        fs::write(project.join("backlog.md"), backlog).unwrap();
+        sh(&project, "git commit -qam order");
+        let p = project.to_string_lossy().to_string();
+        let m = manager(tmp.path(), stand_in(&marks, "true"), 1, &p);
+        let s = run_to_end(&m, &p);
+        assert_eq!(s.mode, Mode::Stopped);
+        assert_clean_marks(&marks);
+        // T1 first although it sits below T9 and T4; T8 waits and is never built; then file order.
+        assert_eq!(log_lines(&marks), ["start T1", "end T1", "start T9", "end T9", "start T4", "end T4", "start T5", "end T5"]);
+        let left = runner::main_backlog(&project).unwrap();
+        assert!(left.contains("**T8**") && left.contains("Question: blue or green?"), "{left}");
+        assert!(s.report.unwrap().contains("Questions for Amit:\n  T8: blue or green?"), "the waiting item is in the report");
+    }
+
+    /// Nothing but T1 is taken until T1 has landed: with T1 waiting, nothing runs.
+    #[test]
+    fn nothing_runs_before_t1_has_landed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, marks) = demo(tmp.path(), "demo", &["T2"], "true");
+        fs::write(project.join("backlog.md"), "## Open items\n- **T2** `feat` two\n- **T1** `chore` Set up\n  Question: which stack?\n\n## Parked\n").unwrap();
+        sh(&project, "git commit -qam order");
+        let p = project.to_string_lossy().to_string();
+        let m = manager(tmp.path(), stand_in(&marks, "true"), 1, &p);
+        let s = run_to_end(&m, &p);
+        assert_eq!(s.mode, Mode::Stopped);
+        assert_eq!(log_lines(&marks), Vec::<String>::new(), "no item was built");
+    }
+
+    /// A folder with uncommitted files is not run: the state says which, nothing is touched.
+    #[test]
+    fn a_dirty_project_is_not_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, marks) = demo(tmp.path(), "demo", &["T1", "T2"], "true");
+        fs::write(project.join("notes.txt"), "mine\n").unwrap();
+        fs::write(project.join("AGENTS.md"), "Verify: `true`\nedited\n").unwrap();
+        let p = project.to_string_lossy().to_string();
+        let m = manager(tmp.path(), stand_in(&marks, "true"), 1, &p);
+        let s = run_to_end(&m, &p);
+        assert_eq!(s.mode, Mode::Stopped);
+        assert_eq!(s.message.as_deref(), Some("uncommitted files: AGENTS.md, notes.txt"));
+        assert_eq!(log_lines(&marks), Vec::<String>::new(), "no agent started");
+        assert_eq!(fs::read_to_string(project.join("notes.txt")).unwrap(), "mine\n");
+        assert_eq!(fs::read_to_string(project.join("AGENTS.md")).unwrap(), "Verify: `true`\nedited\n");
+        assert_eq!(runner::git_run(&project, &["rev-list", "--count", "main"]).unwrap(), "1", "nothing committed");
+        assert!(runner::main_backlog(&project).unwrap().contains("**T1**"));
     }
 }

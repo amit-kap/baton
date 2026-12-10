@@ -30,6 +30,8 @@ export interface Status {
   live?: boolean;
   /** How the last run ended, not a state: the status bar shows it, a list row does not. */
   note?: boolean;
+  /** The last run's report, in plain text, when the message is about how a run ended. */
+  report?: string;
 }
 
 /**
@@ -60,7 +62,7 @@ export function runStatus(state: ProjectState | undefined, stats?: ProjectStats)
   const needs = stats?.needs ?? 0;
   if (needs > 0) return { hue: "needs", icon: icon(MessageCircleQuestion), text: needs === 1 ? "1 item waits for your answer" : `${needs} items wait for your answer` };
   if (state?.resumeOffer) return { icon: icon(RotateCcw), text: "Was running when Baton quit" };
-  return state?.message ? { icon: null, text: state.message, note: true } : null;
+  return state?.message ? { icon: null, text: state.message, note: true, report: state.report ?? undefined } : null;
 }
 
 /** A state as icon and words, in the state's hue: the status bar's message. */

@@ -378,6 +378,31 @@ pub fn first_open_item(src: &str, busy: &[String]) -> Option<Item> {
     None
 }
 
+/// Whether `changelog` holds a landed line for T1 (a dropped T1 does not count).
+pub fn t1_landed(backlog: &str, changelog: &str) -> bool {
+    where_is(backlog, "T1").is_none()
+        && changelog.lines().any(|l| l.trim_start().starts_with("- **T1** `"))
+}
+
+/// The item a run builds next (develop process, section 6): the first in Open
+/// items with no open question, in file order. Until T1 has landed (it is gone
+/// from `backlog.md` and in `changelog.md`) only T1 is taken.
+pub fn next_to_build(backlog: &str, changelog: &str, busy: &[String]) -> Option<Item> {
+    if t1_landed(backlog, changelog) {
+        return first_open_item(backlog, busy);
+    }
+    match where_is(backlog, "T1") {
+        Some((Place::Open, item)) if !is_waiting(&item) && !busy.iter().any(|b| same_id(b, &item.id)) => Some(item),
+        _ => None,
+    }
+}
+
+/// Number of items with an ID in the Inbox.
+pub fn count_inbox(src: &str) -> usize {
+    let d = Doc::new(src);
+    d.items_of(&[K_INBOX]).iter().filter(|(_, e)| e.parsed.id.is_some()).count()
+}
+
 /// Number of items with an ID in Open items.
 pub fn count_open(src: &str) -> usize {
     let d = Doc::new(src);
@@ -702,18 +727,6 @@ pub fn header_field(src: &str, key: &str) -> Option<String> {
     })
 }
 
-/// The concept's `version:` without a stored build number: "1.2 (build 148)"
-/// becomes "1.2", and a bare "build 148" becomes empty. Anything else is as it was.
-pub fn without_build(version: &str) -> String {
-    let v = version.trim();
-    let unquoted = v.trim_matches(|c| c == '"' || c == '\'');
-    match unquoted.find("(build") {
-        Some(at) => unquoted[..at].trim().to_string(),
-        None if unquoted.starts_with("build") => String::new(),
-        None => v.to_string(),
-    }
-}
-
 // --------------------------------------------------------------- milestones
 
 /// A milestone of Open items: `### M<n> <name>` and, under it, its `Goal:` line.
@@ -935,6 +948,30 @@ mod tests {
             }
             assert_eq!(found, want.len(), "{name}: every item line is an item");
         }
+    }
+
+    #[test]
+    fn next_to_build_takes_only_t1_until_it_has_landed() {
+        let log = |t1: bool| if t1 { "# Changelog\n\n## Unreleased\n- **T1** `chore` Set up the project: done.\n" } else { "# Changelog\n\n## Unreleased\n- **T1** dropped: not needed.\n" };
+        let open = "## Open items\n- **T2** `feat` two\n\n### M1 v1\nGoal: g.\n- **T1** `chore` Set up\n- **T3** `feat` three\n\n## Parked\n";
+        // T1 not landed: it is taken although it sits below T2.
+        assert_eq!(next_to_build(open, "# Changelog\n", &[]).unwrap().id, "T1");
+        assert!(next_to_build(open, "# Changelog\n", &["T1".into()]).is_none(), "in flight: nothing else");
+        let waiting = open.replace("- **T1** `chore` Set up\n", "- **T1** `chore` Set up\n  Question: q?\n");
+        assert!(next_to_build(&waiting, "# Changelog\n", &[]).is_none(), "T1 waits: nothing is taken");
+        assert_eq!(next_to_build(&waiting.replace("q?\n", "q?\n  Answer: a\n"), "", &[]).unwrap().id, "T1");
+        // T1 landed: gone from the backlog, in the changelog. Then file order.
+        let landed = open.replace("- **T1** `chore` Set up\n", "");
+        assert!(t1_landed(&landed, log(true)));
+        assert_eq!(next_to_build(&landed, log(true), &[]).unwrap().id, "T2");
+        assert_eq!(next_to_build(&landed, log(true), &["T2".into()]).unwrap().id, "T3");
+        // A dropped T1 has not landed; T1 in neither file is not taken either.
+        assert!(!t1_landed(&landed, log(false)));
+        assert!(next_to_build(&landed, log(false), &[]).is_none());
+        // Waiting items are skipped.
+        let skip = landed.replace("- **T2** `feat` two\n", "- **T2** `feat` two\n  Question: q?\n");
+        assert_eq!(next_to_build(&skip, log(true), &[]).unwrap().id, "T3");
+        assert_eq!(count_inbox("## Inbox\n- **T7** `bug` x y z\n- **T8** `bug` x y z\n\n## Open items\n"), 2);
     }
 
     #[test]
@@ -1282,12 +1319,7 @@ mod tests {
     }
 
     #[test]
-    fn build_number_in_the_version() {
-        assert_eq!(without_build("1.0"), "1.0");
-        assert_eq!(without_build("1.2 (build 140)"), "1.2");
-        assert_eq!(without_build("\"1.2 (build 140)\""), "1.2");
-        assert_eq!(without_build("build 12"), "");
-        assert_eq!(without_build(""), "");
+    fn version_in_the_header() {
         let c = "---\nname: Demo\nversion: 1.0\n---\nversion: body\n";
         assert_eq!(header_field(c, "version").as_deref(), Some("1.0"));
         assert_eq!(header_field(c, "open"), None);

@@ -541,11 +541,6 @@ fn record_updated(m: State<Arc<Manager>>, dir: String, entries: std::collections
 }
 
 #[tauri::command]
-fn runner_set_max_items(m: State<Arc<Manager>>, dir: String, max_items: usize) {
-    m.set_max_items(&dir, max_items)
-}
-
-#[tauri::command]
 fn set_card_model(m: State<Arc<Manager>>, dir: String, id: String, model: Option<String>, effort: Option<String>) -> Result<(), String> {
     m.set_card_model(&dir, &id, model, effort)
 }
@@ -630,7 +625,6 @@ pub fn run() {
             pick_folder,
             card_updated,
             record_updated,
-            runner_set_max_items,
             read_board,
             write_backlog,
             watch_project,

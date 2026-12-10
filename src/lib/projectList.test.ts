@@ -21,7 +21,6 @@ const st = (mode: Mode, o: Partial<ProjectState> = {}): ProjectState => ({
   mode,
   current: null,
   running: [],
-  maxItems: 1,
   blockedItem: null,
   message: null,
   resumeOffer: false,
