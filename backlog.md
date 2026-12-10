@@ -1,20 +1,28 @@
 # Backlog
 
 ## Inbox
-- **T4** `feat` Read the new layout and folder
-  Baton reads `backlog.md` in the old format (five columns, letter IDs) and looks for projects at the top of `~/Personal/Projects`. The projects are now in `Develop/` and use the layout of `../AGENTS.md`.
-  Done when: Baton lists the projects in `Develop/` and shows their boards from the new layout without changing a file's shape.
 
 ## Open items
 
 ### M1 v1
-Goal: I can see each develop project's backlog as a board, press Start, and agents work through the open items on their own while my Claude usage limits stay visible.
-- **T2** `chore` Decide what is left for v1
-  The three build steps (the board, Start and Pause, several projects with the usage meter) are built, and the old backlog had no open item.
-  Done when: Amit's answer is written here as items under this milestone, or the milestone is closed.
-  Question: What is left before you call Baton v1?
+Goal: I can see each project in `Develop/` as a board, press Start, and agents build its open items as `../AGENTS.md` says, while my Claude usage limits stay visible.
+- **T5** `feat` Find projects in Develop
+  Baton looks for top-level folders of `~/Personal/Projects` whose `concept.md` says `status: develop`, so it finds none now. Every folder in `Develop/` with the six files is a project; name, version and repo come from the new header.
+  Done when: Baton lists every project in `Develop/`, with its version and build ("Duet 1.0 (build 148)").
+- **T6** `feat` Parse and write the new backlog
+  Read and write the three sections, `- **T12**` items with their body and `Done when:`, `### M<n>` headings with `Goal:`, and the changelog's `## Unreleased` and version headings with `dropped` lines. New IDs are `T` plus one more than the highest in both files.
+  Done when: every project's backlog shows without loss, and a backlog Baton writes passes `node ../check.mjs`.
+- **T7** `feat` Questions stay on the item
+  An item that needs Amit keeps its place and gets `Question:`; his reply is written as `Answer:` under it. The Needs you column shows items whose last question has no answer, and Running comes from the runner, not from the file.
+  Done when: answering in the app writes `Answer:` on the item, and the item can run again without moving.
+- **T8** `feat` Inbox actions as Backlog commits
+  Add note, Open, Open in a milestone, Park, Drop and Answer each make one `Backlog: <action> T12` commit, pushed at once; Drop also writes the `dropped` line. The AI triage of raw notes goes.
+  Done when: each action makes its commit on `main`, the check passes and it is pushed.
+- **T9** `feat` Runner follows the run procedure
+  Take the first open item with no open question (items with no milestone first, only T1 until it lands), one at a time per project. Land it as one `T9 bug: Title` commit with the backlog and changelog edits; after three failed rounds push `item/T9` and write the question. Never use `--no-verify`; stop when `main` is not clean and level. End each run with the report.
+  Done when: a fixture run lands one item as one commit that passes the check, and a failing item leaves a pushed `item/T` branch and a question.
+- **T10** `feat` Close a finished milestone
+  When no item is left under a milestone, the same commit removes its heading and goal line, raises the version in `concept.md` (1.0 after M1, then 0.1 more) and turns `## Unreleased` into `## <version> (<date>)`.
+  Done when: landing the last item of a fixture milestone makes that one commit, and the check passes.
 
 ## Parked
-- **T3** `feat` Replace map.html with one app
-  (was the old milestone line) Ideas, research and develop in one app, in place of `map.html`. It was planned for after usage and several projects work.
-  Done when: research and develop projects all show in Baton and `map.html` is no longer needed.
