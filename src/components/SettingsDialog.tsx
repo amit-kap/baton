@@ -186,7 +186,7 @@ export function SettingsDialog({ open, onOpenChange, config, onProjectsChanged }
                 <Setting label="Model and effort" about="Each project has its own default, in the top bar of its board. An item can override it from its menu or its dialog." />
                 <Setting
                   label="Run history"
-                  about="Rebuild the run and Needs input logs from past run folders and each project's backlog history. Safe to run again: it only adds what is missing."
+                  about="Rebuild the run and Needs you logs from past run folders and each project's backlog history. Safe to run again: it only adds what is missing."
                 >
                   <Button variant="outline" size="sm" disabled={rebuilding} onClick={rebuild}>
                     <History />

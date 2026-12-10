@@ -143,7 +143,7 @@ function NeedsInput({ s, all }: { s: Stats; all: boolean }) {
       </>
     );
   return (
-    <Section title="Needs input" note={note}>
+    <Section title="Questions" note={note}>
       {s.needsByCause.length === 0 ? (
         <Empty>No questions yet</Empty>
       ) : (
@@ -193,7 +193,7 @@ function ModelTable({ s }: { s: Stats }) {
               <TableHead>Effort</TableHead>
               <TableHead className={num}>Runs</TableHead>
               <TableHead className={num}>First try</TableHead>
-              <TableHead className={num}>Needs input / 10</TableHead>
+              <TableHead className={num}>Questions / 10</TableHead>
               <TableHead className={num}>Avg rating</TableHead>
               <TableHead className={num}>Rated 1–2</TableHead>
               <TableHead className={num}>Cost</TableHead>
@@ -271,7 +271,7 @@ function Suggestions({ proposals, onDecide }: { proposals: Proposal[]; onDecide:
 
 /**
  * The run statistics of one project (`dir`) or of all (`null`). The headline is how often
- * the agent had to ask: Needs input per 10 items. Everything is neutral; only the word
+ * the agent had to ask: Questions per 10 items. Everything is neutral; only the word
  * "waiting" carries a hue.
  */
 export function StatsView({ dir }: { dir: string | null }) {
@@ -305,13 +305,13 @@ export function StatsView({ dir }: { dir: string | null }) {
           <>
             <Suggestions proposals={proposals} onDecide={decide} />
             <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-[1.4fr_repeat(4,1fr)]">
-              <Tile main label="Needs input per 10 items" value={fmtRate(s.needsPer10)} />
+              <Tile main label="Questions per 10 items" value={fmtRate(s.needsPer10)} />
               <Tile label="Items done" value={String(s.itemsDone)} />
               <Tile label="First-try success" value={fmtPct(s.firstTry)} />
               <Tile label="Median time per item" value={fmtDuration(s.medianItemSecs)} />
               <Tile label="Cost per item" value={fmtCost(s.costPerItem)} />
             </div>
-            <Section title="Needs input per 10 items, by week">
+            <Section title="Questions per 10 items, by week">
               {s.needsPer10ByWeek.length === 0 ? <Empty /> : <TrendChart weeks={s.needsPer10ByWeek} />}
             </Section>
             <NeedsInput s={s} all={dir === null} />

@@ -347,7 +347,7 @@ pub fn is_waiting(item: &Item) -> bool {
 }
 
 /// The items with an ID in Open items that wait for an answer, each with its last
-/// question, in file order. (T7 builds the Needs you column on this.)
+/// question, in file order: the Needs you column.
 pub fn needs_input_items(src: &str) -> Vec<(String, String)> {
     let d = Doc::new(src);
     d.live_items()
@@ -448,6 +448,27 @@ pub fn move_item(src: &str, id: &str, section: &str) -> Result<String, String> {
     out.extend(insert);
     out.extend_from_slice(&lines[at..]);
     Ok(d2.join(&out))
+}
+
+/// Write `Answer: {text}` right under the last `Question:` of an item in Open items.
+/// Nothing else changes and the item keeps its place. Errors if the item is not
+/// waiting for an answer or the text is empty.
+pub fn answer_item(src: &str, id: &str, text: &str) -> Result<String, String> {
+    let d = Doc::new(src);
+    let it = find_or_err(&d, id)?;
+    let a = one_line(text);
+    if a.is_empty() {
+        return Err("empty answer".into());
+    }
+    let in_open = matches!(where_is(src, id), Some((Place::Open, _)));
+    if !in_open || !is_waiting(&it) {
+        return Err(format!("{} has no question waiting for an answer", it.id));
+    }
+    let q = it.extra.iter().rposition(|l| l.trim().starts_with("Question:")).ok_or("no question")?;
+    let at = it.line + 1 + q + 1;
+    let mut lines = d.owned();
+    lines.insert(at, format!("  Answer: {a}"));
+    Ok(d.join(&lines))
 }
 
 fn one_line(t: &str) -> String {
@@ -975,6 +996,28 @@ mod tests {
         assert!(!is_waiting(&it));
         assert!(add_note(DOCTORS, "T99", "Answer: x").is_err());
         assert_eq!(add_note(DOCTORS, "T23", " \n ").unwrap(), DOCTORS);
+    }
+
+    #[test]
+    fn answer_goes_under_the_last_question_and_changes_nothing_else() {
+        let src = "## Open items\n- **T1** `feat` one\n  Done when: x\n  Question: q1\n  Answer: a1\n  Question: q2\n  Note: tail\n- **T2** two\n\n## Parked\n- **T3** three\n  Question: parked q\n";
+        let out = answer_item(src, "t1", "Blue\nplease").unwrap();
+        let want = src.replace("  Question: q2\n", "  Question: q2\n  Answer: Blue please\n");
+        assert_eq!(out, want);
+        let it = find_item(&out, "T1").unwrap();
+        assert!(!is_waiting(&it));
+        assert_eq!(first_open_item(&out, &[]).unwrap().id, "T1");
+        // Already answered, empty, unknown, or not in Open items: no change.
+        assert!(answer_item(&out, "T1", "again").is_err());
+        assert!(answer_item(src, "T1", " ").is_err());
+        assert!(answer_item(src, "T2", "x").is_err());
+        assert!(answer_item(src, "T3", "x").is_err());
+        assert!(answer_item(src, "T9", "x").is_err());
+        // A second question makes it wait again, and it is skipped by the runner.
+        let again = add_note(&out, "T1", "Question: q3").unwrap();
+        assert!(is_waiting(&find_item(&again, "T1").unwrap()));
+        assert_eq!(first_open_item(&again, &[]).unwrap().id, "T2");
+        assert_eq!(needs_input_items(&again), vec![("T1".to_string(), "q3".to_string())]);
     }
 
     fn remove_lines_of(src: &str, line: &str) -> String {

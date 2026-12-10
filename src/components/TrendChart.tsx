@@ -7,7 +7,7 @@ const PAD = { top: 12, right: 16, bottom: 28, left: 40 };
 const FALLBACK_W = 640;
 
 /**
- * Needs input per 10 items by week: one neutral line, plain SVG.
+ * Questions per 10 items by week: one neutral line, plain SVG.
  * One series, so there is no legend (the section title names it) and no categorical
  * palette to validate: hue belongs to board state, never to data (DESIGN.md).
  * A hover or focus shows a crosshair and a tooltip; weeks with no items leave a gap.
@@ -38,7 +38,7 @@ export function TrendChart({ weeks }: { weeks: WeekPoint[] }) {
 
   return (
     <div ref={box} className="relative w-full" onPointerLeave={() => setActive(null)}>
-      <svg role="img" aria-label="Needs input per 10 items, by week" width={w} height={H} className="block overflow-visible">
+      <svg role="img" aria-label="Questions per 10 items, by week" width={w} height={H} className="block overflow-visible">
         {ticks(top).map((t) => {
           const y = yAt(t, top, bottom, PAD.top);
           return (

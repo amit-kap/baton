@@ -1,6 +1,6 @@
 # Baton
 
-A personal Mac app: each develop project's backlog is a board (Inbox | Open | WIP | Done | Needs input), and pressing Start lets Claude Code work through the Open cards on its own: one card per branch, verified, merged and pushed.
+A personal Mac app: each develop project's backlog is a board (Inbox | Open | WIP | Done | Needs you), and pressing Start lets Claude Code work through the Open cards on its own: one card per branch, verified, merged and pushed.
 
 Vision (Amit, 2026-12-03): a simple UI to automate and speed up the development process.
 
@@ -49,7 +49,7 @@ Start in the top bar makes Baton work through the project's Open cards, top firs
    - `claude auth login` once in Terminal: Baton runs Claude Code on your plan, never an API key.
    - The project's `AGENTS.md` on `main` needs one line `Verify: \`<command>\`` (for example `Verify: \`pnpm verify\``). Without it, Start refuses: that command is what decides whether work lands.
 2. **Each card:** its own worktree in `Projects/.baton/worktrees/<project>/<id>` on branch `baton/<id>`, install, the agent, then Baton itself commits, squashes, rebases on `main`, then adds a second commit that updates `backlog.md`, `changelog.md` (the item's title and the work commit's hash) and the concept header, runs Verify, merges into `main` and pushes. Your folder is only ever fast-forwarded, and never if that would touch your uncommitted files (the project shows Blocked; Resume retries).
-3. **Needs input:** a question, a red Verify, a change to the checks themselves (tests, lint, TS config, `package.json` scripts, `AGENTS.md`), or two failed runs. The card moves to Needs input with the question; type the answer on the card and it goes back to the top of Open with it.
+3. **Needs you:** a question, a red Verify, a change to the checks themselves (tests, lint, TS config, `package.json` scripts, `AGENTS.md`), or two failed runs. The item stays in Open and gets a `Question:` line, and shows in the Needs you column; type the answer on the card and it is written as `Answer:` under the question, and the item can run again where it is.
 4. **Pause** finishes the cards in flight and starts no new one. **Stop now** (the square) interrupts them; their work stays on their branches. After a crash or quit, projects come back paused with Resume.
 5. **While Running, Baton owns `backlog.md`:** board edits become commits on `main`. Add work through the board's Inbox, not by editing the file.
 6. **The app is rebuilt:** when a run empties Open after landing something, a project with `platform: macos` in `concept.md` is built from `main` in `Projects/.baton/worktrees/<project>/_build` (`scripts/build.sh`, else Tauri, else electron-builder). The new app replaces the copy that runs and the one in /Applications, and a running app is reopened. Baton itself restarts once no other project is busy. The status bar says how it went.

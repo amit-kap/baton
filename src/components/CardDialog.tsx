@@ -145,7 +145,7 @@ const STATUS: Record<Status, { icon: LucideIcon; name: string }> = {
   open: { icon: Circle, name: "Open" },
   wip: { icon: CircleDot, name: "In progress" },
   done: { icon: CircleCheck, name: "Done" },
-  needs: { icon: CircleAlert, name: "Needs input" },
+  needs: { icon: CircleAlert, name: "Needs you" },
   parked: { icon: CirclePause, name: "Parked" },
 };
 
@@ -585,7 +585,7 @@ function EditBody({
   const { card, column } = target;
   const groups = board.sections.find((s) => s.column === "open")?.groups.map((g) => g.title) ?? [];
   const initial = settingFor(settings, card.id);
-  // A needs-input card's lines are the question and answers: shown, not edited.
+  // A Needs you card's lines are the question and answers: shown, not edited.
   const withBody = column !== "needs";
   const [title, setTitle] = useState(card.text);
   const [body, setBody] = useState(card.body);

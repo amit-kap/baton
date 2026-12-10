@@ -1,5 +1,5 @@
-//! The Needs input log: `<home>/needs-input.jsonl`, one JSON object per line.
-//! An `ask` line is written when a card goes to Needs input, a `resolved`
+//! The Needs you log: `<home>/needs-input.jsonl`, one JSON object per line.
+//! An `ask` line is written when a card gains an unanswered `Question:`, a `resolved`
 //! line when it leaves (answered in the app, or changed by hand outside it).
 //! The reconciler that finds hand edits is a pure function of backlog texts.
 
@@ -42,7 +42,7 @@ pub struct Resolved {
     pub project: String,
     pub at: i64,
     pub item: String,
-    /// `answered_in_app` | `edited_by_hand` | `parked` | `done_by_hand`
+    /// `answered_in_app` | `answered_by_hand` | `edited_by_hand` | `parked` | `done_by_hand`
     /// | `obsolete` | `removed_by_hand`.
     pub how: String,
     pub answer: String,
@@ -57,12 +57,12 @@ fn file(home: &Path) -> PathBuf {
     home.join("needs-input.jsonl")
 }
 
-/// Append one line to the Needs input log.
+/// Append one line to the Needs you log.
 pub fn append(home: &Path, line: &AskLine) {
     runlog::append_line(&file(home), line);
 }
 
-/// Every readable line of the Needs input log.
+/// Every readable line of the Needs you log.
 pub fn read(home: &Path) -> Vec<AskLine> {
     runlog::read_lines(&file(home))
 }
@@ -122,11 +122,14 @@ pub fn cause_from_question(q: &str) -> &'static str {
 
 // ------------------------------------------------------------- reconciler
 
-/// How an item that left Needs input ended up, and the answer text if it has one.
+/// How an item that stopped waiting ended up, and the answer text if it has one.
 pub fn classify(id: &str, after_backlog: &str, changelog: &str) -> (&'static str, String) {
     match bookkeeping::where_is(after_backlog, id) {
         Some((Place::Parked, _)) => ("parked", String::new()),
-        Some((_, item)) => ("edited_by_hand", last_answer(&item)),
+        Some((_, item)) => {
+            let answer = last_answer(&item);
+            (if answer.is_empty() { "edited_by_hand" } else { "answered_by_hand" }, answer)
+        }
         None => {
             let needle = format!("**{}**", id.trim().to_lowercase());
             let entry = changelog
@@ -156,14 +159,14 @@ fn last_answer(item: &bookkeeping::Item) -> String {
     item.extra[from..].iter().rev().find_map(|l| t(l).strip_prefix("Answer:").map(|a| a.trim().to_string())).unwrap_or_default()
 }
 
-/// A change in Needs input between two versions of the backlog.
+/// A change waiting between two versions of the backlog.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     Ask { item: String, question: String },
     Resolved { item: String, how: &'static str, answer: String },
 }
 
-/// Cards that arrived in Needs input or got a new question (`Ask`, in `after`'s order),
+/// Cards that arrived waiting or got a new question (`Ask`, in `after`'s order),
 /// then cards that left it (`Resolved`, in `before`'s order).
 pub fn diff(before: &str, after: &str, changelog: &str) -> Vec<Change> {
     let was = bookkeeping::needs_input_items(before);
@@ -184,7 +187,7 @@ pub fn diff(before: &str, after: &str, changelog: &str) -> Vec<Change> {
     out
 }
 
-/// For each open ask whose card is no longer in Needs input: the ask, how it was resolved, the answer.
+/// For each open ask whose card is no longer waiting: the ask, how it was resolved, the answer.
 pub fn reconcile(open: &[Ask], after: &str, changelog: &str) -> Vec<(Ask, &'static str, String)> {
     let now = bookkeeping::needs_input_items(after);
     open.iter()
@@ -270,7 +273,7 @@ mod tests {
     #[test]
     fn edited_by_hand_takes_the_answer_after_the_last_question() {
         let after = "## Open items\n- **T1** one\n  Answer: old\n  Question: q2\n  Answer: Green\n";
-        assert_eq!(classify("T1", after, ""), ("edited_by_hand", "Green".to_string()));
+        assert_eq!(classify("T1", after, ""), ("answered_by_hand", "Green".to_string()));
         let none = "## Open items\n- **T1** one\n  Question: q2\n";
         assert_eq!(classify("t1", none, ""), ("edited_by_hand", String::new()));
         let stale = "## Open items\n- **T1** one\n  Answer: old\n  Question: q2\n";
@@ -311,7 +314,7 @@ mod tests {
             changes,
             vec![
                 Change::Ask { item: "T2".into(), question: "Which?".into() },
-                Change::Resolved { item: "T1".into(), how: "edited_by_hand", answer: "Blue".into() },
+                Change::Resolved { item: "T1".into(), how: "answered_by_hand", answer: "Blue".into() },
             ]
         );
         assert!(diff(NEEDS, NEEDS, "").is_empty());
@@ -320,9 +323,20 @@ mod tests {
     }
 
     #[test]
+    fn a_second_question_after_an_answer_is_a_new_ask() {
+        let answered = "## Open items\n- **T1** one\n  Question: q1\n  Answer: a\n";
+        let again = "## Open items\n- **T1** one\n  Question: q1\n  Answer: a\n  Question: q2\n";
+        let before = "## Open items\n- **T1** one\n  Question: q1\n";
+        assert_eq!(diff(before, answered, ""), vec![Change::Resolved { item: "T1".into(), how: "answered_by_hand", answer: "a".into() }]);
+        assert_eq!(diff(answered, again, ""), vec![Change::Ask { item: "T1".into(), question: "q2".into() }]);
+        // Both steps between two versions: the item waited before and waits after, on another question.
+        assert_eq!(diff(before, again, ""), vec![Change::Ask { item: "T1".into(), question: "q2".into() }]);
+    }
+
+    #[test]
     fn reconcile_leaves_items_still_waiting() {
         let open = vec![ask("T1", 1), ask("T2", 2)];
-        // T1 is still in Needs input; T2 left for Parked.
+        // T1 is still waiting; T2 left for Parked.
         let after = "## Open items\n- **T1** one\n  Question: q\n\n## Parked\n- **T2** two\n";
         let got = reconcile(&open, after, "");
         assert_eq!(got.len(), 1);

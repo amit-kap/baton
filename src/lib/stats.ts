@@ -112,6 +112,7 @@ const CAUSES: Record<string, string> = {
 
 const HOWS: Record<string, string> = {
   answered_in_app: "answered in Baton",
+  answered_by_hand: "answered by hand",
   edited_by_hand: "edited by hand",
   parked: "parked",
   done_by_hand: "done by hand",

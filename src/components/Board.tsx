@@ -106,7 +106,7 @@ interface Drop {
 
 type Triage = { status: "loading"; spot: Spot } | { status: "proposal"; card: Card; spot: Spot; result: TriageResult };
 
-/** Which drops are allowed: Inbox, Open and Parked trade cards; WIP, Needs input and Done are derived and take none. */
+/** Which drops are allowed: Inbox, Open and Parked trade cards; WIP, Needs you and Done are derived and take none. */
 const MOVES: Record<ColumnId, BoardColumn[]> = {
   inbox: ["inbox", "open", "parked"],
   open: ["inbox", "open", "parked"],
@@ -217,7 +217,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
       column === "wip"
         ? board.cards.filter((c) => c.column === "open" && isLive(c)).map((c) => ({ ...c, group: null }))
         : column === "needs"
-          ? board.cards.filter((c) => c.column === "open" && waiting(c) && !isLive(c)) // T7
+          ? board.cards.filter((c) => c.column === "open" && waiting(c) && !isLive(c))
           : board.cards.filter((c) => c.column === column && !isLive(c) && !(column === "open" && waiting(c)));
     const section = board.sections.find((s) => s.column === (column === "wip" || column === "needs" ? "open" : column));
     const ungrouped = cards.filter((c) => c.group === null);
@@ -310,7 +310,7 @@ export function Board({ backlog, changelog, apply, dir, onStopNow, running = NON
 
   // ----- the card dialog -----
 
-  const columnTitle = (c: BoardColumn) => COLUMNS.find((x) => x.id === c)?.title ?? (c === "wip" ? "WIP" : "Needs input");
+  const columnTitle = (c: BoardColumn) => COLUMNS.find((x) => x.id === c)?.title ?? (c === "wip" ? "WIP" : "Needs you");
 
   const openCard = (card: Card, column: BoardColumn, live: boolean, focusAnswer = false) => {
     const run = runOf(card);

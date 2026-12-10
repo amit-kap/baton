@@ -1238,9 +1238,9 @@ impl Manager {
         run.end = Some(end);
     }
 
-    // ----- Needs input -----
+    // ----- Needs you -----
 
-    /// Amit's answer: written under the item's last question; the item keeps its place. (T7)
+    /// Amit's answer: written under the item's last question; the item keeps its place.
     pub fn answer(&self, project: &str, id: &str, answer: &str) -> Result<(), String> {
         let a = answer.trim();
         if a.is_empty() {
@@ -1249,7 +1249,7 @@ impl Manager {
         {
             let _g = self.asks_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             runner::backlog_commit(Path::new(project), &format!("{id}: answered (Baton)"), |src| {
-                bookkeeping::add_note(src, id, &format!("Answer: {a}"))
+                bookkeeping::answer_item(src, id, a)
             })?;
             let name = runner::project_name(Path::new(project));
             let open = asks::open_asks(&asks::read(&self.home), &name);
@@ -1261,7 +1261,7 @@ impl Manager {
         Ok(())
     }
 
-    /// Log a `resolved` line for every open ask whose card left Needs input
+    /// Log a `resolved` line for every open ask whose item stopped waiting
     /// without an in-app answer (edited, parked, finished or removed by hand).
     /// Cheap when nothing is open; read errors end it quietly.
     pub fn reconcile(&self, project: &str) {
@@ -1622,7 +1622,7 @@ else echo "$id" > "$id.txt"; printf '%s\n' "{\"type\":\"result\",\"subtype\":\"s
         let lines = asks::read(&home);
         assert_eq!(lines.len(), 2, "{lines:?}");
         let asks::AskLine::Resolved(r) = &lines[1] else { panic!("{lines:?}") };
-        assert_eq!((r.project.as_str(), r.item.as_str(), r.how.as_str(), r.answer.as_str()), ("demo", "T3", "edited_by_hand", "Green"));
+        assert_eq!((r.project.as_str(), r.item.as_str(), r.how.as_str(), r.answer.as_str()), ("demo", "T3", "answered_by_hand", "Green"));
         assert_eq!(r.ask_at, Some(1));
         m.reconcile(&p);
         assert_eq!(asks::read(&home).len(), 2);

@@ -58,7 +58,7 @@ Neutral everywhere except board state. Hue means state, and each state has exact
 - Open: blue (`status-info`)
 - In progress: violet (`status-progress`)
 - Done: green (`status-done`)
-- Needs input: amber (`status-attention`)
+- Needs you: amber (`status-attention`)
 - Error: the destructive red (`status-error`)
 
 Baton keeps its own board names in `data-status` (`inbox`, `open`, `wip`, `done`, `needs`, `parked`, `error`); `src/styles.css` maps each onto its Glaze state. In light mode Glaze's done and attention hues fall under 4.5:1 on their pill, so Baton overrides those two with the darker values in the frontmatter (requested in Glaze's Inbox).
@@ -67,7 +67,7 @@ Apply a hue by setting `data-status` on a container, then use `text-status`, `bg
 
 Hue belongs to state, never to data. A number, a bar or a date stays neutral; only the word that names a state carries its hue. Usage is the example: the bar and the percentage are neutral, and the word "holding" beside them is amber.
 
-Amber means waiting: for you (needs input) or for a limit (holding). A branch other than `main` is information, not a state: it stays neutral, and its tooltip says the board shows that branch while Baton runs from `main`. Red is only for errors, blocked projects and destructive actions. Violet is only for work happening now.
+Amber means waiting: for you (needs you) or for a limit (holding). A branch other than `main` is information, not a state: it stays neutral, and its tooltip says the board shows that branch while Baton runs from `main`. Red is only for errors, blocked projects and destructive actions. Violet is only for work happening now.
 
 Tints are mixed in oklab. Mixing in oklch shifts the hues toward pink.
 
@@ -123,7 +123,7 @@ Say a thing once. A sidebar row sits under a group heading (Running, Needs you, 
 
 A sidebar row has the same two lines in every state: the name with its state as one icon right beside it (the words are in the icon's tooltip), then branch, open count and last change. The row's menu button appears on hover at the end of the name's line, in space that line keeps free, so it never covers a value. A number never stands without its unit or label.
 
-Board columns run Inbox, Open, In progress, Done, Needs input, Parked. Only Inbox, Open and Parked are sections of `backlog.md`; In progress holds the Open items the runner is working on, and Needs input the Open items whose last `Question:` has no `Answer:`. Done comes from `changelog.md`. Milestones (`### M<n> <name>`) show as the lanes inside Open, the items with no milestone first. They share the width equally, can be resized, and keep a minimum width; a narrow window scrolls the board sideways. Groups inside a column sit further apart than cards inside a group.
+Board columns run Inbox, Open, In progress, Done, Needs you, Parked. Only Inbox, Open and Parked are sections of `backlog.md`; In progress holds the Open items the runner is working on, and Needs you the Open items whose last `Question:` has no `Answer:`. Done comes from `changelog.md`. Milestones (`### M<n> <name>`) show as the lanes inside Open, the items with no milestone first. They share the width equally, can be resized, and keep a minimum width; a narrow window scrolls the board sideways. Groups inside a column sit further apart than cards inside a group.
 
 Narrow windows collapse labels to icons with container queries (`@max-*`). Nothing wraps or clips; truncated text carries its full value in a tooltip.
 
@@ -157,7 +157,7 @@ After a run lands, the status bar asks once, on its right side, `Rate D7?` with 
 
 The item dialog is one column. The header has the status pill, the ID, the run order, the dates and Close. Then the title at heading size and the text, both edited in place with no box around them. Then one row of properties (type, group, model, effort), each a quiet select beside its name. Actions sit in the footer; a read-only item has no footer. The only boxed field is the answer to a question.
 
-Stats is a second view of a project, switched from the top bar, and a third for all projects, opened from the chart button in the sidebar toolbar (no project is selected while it shows). It is one scrolling column, 960 px at most, in sections like Settings, under one range control (7 days, 30 days, 90 days, All). A Model suggestions section sits above everything else, only when there are proposals: one plain line per proposal (Duet `bug` on Haiku: 4 of 9 failed, use Sonnet), with a small outline Reject and a small Accept button, neutral like the rest. The headline row comes next and its first, largest tile is Needs input per 10 items, the main metric; then its weekly trend, the Needs input panel, the model table and time by phase. All data is neutral: lines, bars and numbers use foreground and muted tokens, with 4 px rounded bar ends. The only hue is the word "waiting", in amber. Missing values are an en dash; a section with no data says "No runs yet" in one quiet line.
+Stats is a second view of a project, switched from the top bar, and a third for all projects, opened from the chart button in the sidebar toolbar (no project is selected while it shows). It is one scrolling column, 960 px at most, in sections like Settings, under one range control (7 days, 30 days, 90 days, All). A Model suggestions section sits above everything else, only when there are proposals: one plain line per proposal (Duet `bug` on Haiku: 4 of 9 failed, use Sonnet), with a small outline Reject and a small Accept button, neutral like the rest. The headline row comes next and its first, largest tile is Questions per 10 items, the main metric; then its weekly trend, the Questions panel, the model table and time by phase. All data is neutral: lines, bars and numbers use foreground and muted tokens, with 4 px rounded bar ends. The only hue is the word "waiting", in amber. Missing values are an en dash; a section with no data says "No runs yet" in one quiet line.
 
 Usage is a thin neutral bar with a tick at the hold level, the percentage, and the reset time.
 

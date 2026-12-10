@@ -25,7 +25,7 @@ export const COLUMNS: { id: ColumnId; title: string; section: string }[] = [
 /**
  * The columns the board shows: the three of the file, plus two it derives. `wip` holds the Open
  * items the runner is working on; `needs` holds the Open items whose last `Question:` has no
- * `Answer:`. Neither is a section of backlog.md. T7 builds the Needs you column on this.
+ * `Answer:`. Neither is a section of backlog.md.
  */
 export type BoardColumn = ColumnId | "wip" | "needs";
 
